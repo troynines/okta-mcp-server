@@ -94,6 +94,12 @@ async def paginate_all_results(
     Returns:
         Tuple of (all_items, pagination_info)
     """
+    # SPEC §9.2: the deployment-wide cap always wins over a caller's max_pages,
+    # so no tool (or prompt-injected argument) can raise it.
+    from okta_mcp_server.utils.runtime_config import max_fetch_pages  # lazy: avoid import cycles
+
+    max_pages = min(max_pages, max_fetch_pages())
+
     all_items = list(initial_items) if initial_items else []
     pages_fetched = 1
     response = initial_response

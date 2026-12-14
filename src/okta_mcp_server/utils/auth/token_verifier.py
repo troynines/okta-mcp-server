@@ -97,7 +97,10 @@ class OktaJWTVerifier(TokenVerifier):
 
         client_id = claims.get("cid")
         if cfg.allowed_client_ids is not None and client_id not in cfg.allowed_client_ids:
-            logger.warning("Inbound token rejected: client id not in allowlist")
+            # The signature, issuer and audience already verified, so this cid is
+            # Okta-asserted and not secret. Logging it lets the operator confirm
+            # the gateway's client id when first setting the allowlist.
+            logger.warning(f"Inbound token rejected: client id {client_id!r} not in allowlist")
             return None
 
         return AccessToken(

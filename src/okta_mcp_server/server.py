@@ -6,7 +6,6 @@
 # See the License for the specific language governing permissions and limitations under the License.
 
 import asyncio
-import os
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -30,7 +29,6 @@ from okta_mcp_server.utils.scope_guard import (
 )
 from okta_mcp_server.utils.serialization import json_response
 
-LOG_FILE = os.environ.get("OKTA_LOG_FILE")
 
 # Transport/security mode is decided once, at import, because FastMCP validates
 # its auth settings in __init__ and every tool module imports `mcp` from here.
@@ -110,6 +108,9 @@ def _fastmcp_kwargs(config: RuntimeConfig) -> dict[str, Any]:
         # recommended production setting for that is stateless + JSON.
         "stateless_http": True,
         "json_response": True,
+        # Pin the SDK/uvicorn log level too, so FASTMCP_LOG_LEVEL=DEBUG in the
+        # environment cannot turn on protocol-level debug logging (SPEC §9.1).
+        "log_level": "INFO" if config.log_level == "SUCCESS" else config.log_level,
         "token_verifier": OktaJWTVerifier(config.auth),
         "auth": AuthSettings(
             issuer_url=AnyHttpUrl(config.auth.issuer),
@@ -226,19 +227,11 @@ def main():
     """Run the Okta Open Source MCP Server."""
     logger.remove()
 
-    if LOG_FILE:
-        logger.add(
-            LOG_FILE,
-            mode="w",
-            level=os.environ.get("OKTA_LOG_LEVEL", "INFO"),
-            retention="5 days",
-            enqueue=True,
-            serialize=True,
-        )
-
-    logger.add(
-        sys.stderr, level=os.environ.get("OKTA_LOG_LEVEL", "INFO"), format="{time} {level} {message}", serialize=True
-    )
+    # Remote mode: JSON logs to stderr only, at a validated level. DEBUG/TRACE
+    # and OKTA_LOG_FILE were refused when the config loaded (SPEC §9.1). The
+    # INFO fallback only applies to the refused non-remote path below.
+    level = RUNTIME_CONFIG.log_level if RUNTIME_CONFIG.is_remote else "INFO"
+    logger.add(sys.stderr, level=level, format="{time} {level} {message}", serialize=True)
 
     logger.info("Starting Okta Open Source MCP Server")
 

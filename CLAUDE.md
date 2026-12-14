@@ -12,7 +12,7 @@ This checkout is a **fork**: `origin` = `troynines/okta-mcp-server`, `upstream` 
 
 ## Spec and decisions
 
-`SPEC.md` (normative, RFC 2119) and `docs/adr/` cover this fork's remote read-only mode. Read them before changing transport, auth, read-only or audit behaviour. Tests cite spec sections in their docstrings (`SPEC §n`).
+`SPEC.md` (normative, RFC 2119) and `docs/adr/` cover this fork's remote read-only mode. Read them before changing transport, auth, read-only, audit, logging, pagination limits or deployment files. Tests cite spec sections in their docstrings (`SPEC §n`). The Okta-side setup is in `docs/okta-tenant-setup.md`; AKS manifests are in `deploy/k8s/` (with `REPLACE_` placeholders, checked by `check-placeholders.sh`).
 
 ## Commands
 
@@ -32,7 +32,7 @@ uv run ruff format <changed files>
 
 **Ruff is not clean repo-wide** (hundreds of pre-existing findings, ~43 files unformatted). Run ruff only on files you touch. Never run `ruff format .` or `ruff check --fix .` across the repo, because it buries the real change in an unrelated diff. Config: `.ruff.toml`, line length 119, rules F/E/I/RUF.
 
-CircleCI (`.circleci/config.yml`) runs `uv run pytest tests/ -v` plus Snyk and ReversingLabs scans. The `.bacon*` files are Okta-internal CI and are not usable locally.
+CircleCI (`.circleci/config.yml`) runs `uv run pytest tests/ -v` plus Snyk and ReversingLabs scans; that is upstream's CI and does not run for this fork. The `.bacon*` files are Okta-internal CI and are not usable locally. The fork's CI is GitHub Actions: `tests.yml` (pytest) and `container-scan.yml` (image build, UID/exit-code checks, and Trivy, which blocks fixable HIGH/CRITICAL CVEs). Actions are pinned by commit SHA; resolve a new SHA with `git ls-remote` and peel annotated tags (`^{}`).
 
 ## Architecture
 
@@ -46,7 +46,8 @@ CircleCI (`.circleci/config.yml`) runs `uv run pytest tests/ -v` plus Snyk and R
 - In stateless HTTP the SDK enters the lifespan **per request**. `_start_remote()` in `server.py` builds `_APP_CONTEXT` once (`ServiceAuthManager`, pruning, `enforce_read_only` + `verify_read_only`). The lifespan only yields it, and raises `TransportDisabledError` if it is missing.
 - Read-only is an **allowlist** (`scope_guard.read_only_allowlist`): `.read` registry tools, `.read` stubs and `get_scope_status`, minus `LOCAL_SIDE_EFFECT_TOOLS`. A new read tool that writes files or has other host side effects must be added to that set.
 - `@require_scopes` also writes the per-call audit line (`utils/audit.py`). Tools without it use `@audited`.
-- Remote tests live in `tests/remote/`. `test_http_transport.py` drives the real SDK middleware in-process with `starlette.testclient`.
+- Remote tests live in `tests/remote/`. `test_http_transport.py` drives the real SDK middleware in-process with `starlette.testclient`. `test_deployment_hardening.py` parses the Dockerfile, compose file and `deploy/k8s/*.yaml` against SPEC §10, so an edit that weakens them fails CI.
+- Remote mode refuses `OKTA_LOG_LEVEL=DEBUG/TRACE` and `OKTA_LOG_FILE`. `paginate_all_results` clamps every `fetch_all` to `OKTA_MCP_MAX_PAGES` (default 10) via `runtime_config.max_fetch_pages()`, so a tool's own `max_pages` can only lower it.
 
 ### Scope model: two layers, one registry
 - `utils/scope_registry.py` → `TOOL_SCOPE_REGISTRY` maps every tool name (= Python function name) to its minimum scope (`okta.<resource>.read|manage`). It is the single source of truth for startup pruning and for the stubs.
@@ -80,7 +81,7 @@ Deletes and deactivations call `elicit_or_fallback()` (`utils/elicitation.py`) w
 The pinned SDK's generated Pydantic types sometimes contradict the real API payloads. The SDK's `response_deserialize()` then **raises** the `ValidationError` instead of returning it in `err`, so `if err:` branches never run. The established fix is to widen the offending field at import time and rebuild the model schema. Examples: `LogSecurityContext.user_behaviors` in `tools/system_logs/system_logs.py`, `DevicePostureChecks.include` in `tools/device_assurance/device_assurance.py`. Follow the same pattern. Also watch for full-`PUT` replace endpoints that would silently drop fields the input model can't express (see the v1.1.8 CHANGELOG entry on `replace_device_assurance_policy`).
 
 ### Auth
-- **Live path:** `utils/auth/service_auth.py`, the Okta SDK's `PrivateKey` mode. The key comes from `OKTA_PRIVATE_KEY_FILE`, with one cached client and `requestTimeout=30`. Scope checks read `ServiceAuthManager.scopes`, which is `OKTA_SCOPES` and must contain `.read` scopes only.
+- **Live path:** `utils/auth/service_auth.py`, the Okta SDK's `PrivateKey` mode. The key comes from `OKTA_PRIVATE_KEY_FILE`, with one cached client, `requestTimeout=30` and `dpopEnabled=True` (DPoP-bound tokens; the proof key lives in memory). Scope checks read `ServiceAuthManager.scopes`, which is `OKTA_SCOPES` and must contain `.read` scopes only.
 - **Inbound:** `utils/auth/token_verifier.py` validates the gateway's JWT on every request.
 - **Dormant (upstream):** `utils/auth/auth_manager.py` holds the device flow, upstream Private Key JWT and keyring code. It is unreachable here but its unit tests still run; keep it merge-compatible.
 

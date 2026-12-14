@@ -33,11 +33,29 @@ env/
 .circleci/
 .github/
 
+# Secrets and local state: never part of the build context
+.env
+.env.*
+**/.env
+**/.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+.claude/
+.remember/
+logs/
+
+# Deployment manifests and design docs are not needed to build the image
+deploy/
+docs/
+
 # Documentation and misc
+# (README.md, LICENSE and NOTICE.md are kept: pyproject.toml declares them as
+#  readme / license-files, so the non-editable wheel build needs them)
 *.md
 !README.md
-LICENSE
-NOTICE.md
+!NOTICE.md
 SECURITY.md
 CONTRIBUTING.md
 CHANGELOG.md

@@ -1,33 +1,67 @@
+# Local run of the remote, read-only server (ADR 0001 / ADR 0002). Stdio is disabled.
+#
+# Uses the same hardening as the AKS deployment (deploy/k8s/): read-only root
+# filesystem, all capabilities dropped, no privilege escalation, non-root UID,
+# key mounted as a file.
+#
+# Every security-relevant variable uses ${VAR:?...}, so `docker compose up`
+# fails immediately if one is missing instead of starting with a default.
+# Point it at a NON-PRODUCTION Okta org for local testing.
+#
+#   export OKTA_PRIVATE_KEY_PATH=/absolute/path/to/service-app-private-key.pem
+#   export OKTA_ORG_URL=... OKTA_CLIENT_ID=... OKTA_KEY_ID=... OKTA_SCOPES="okta.users.read ..."
+#   export OKTA_MCP_PUBLIC_URL=... OKTA_MCP_AUTH_ISSUER=... OKTA_MCP_AUTH_AUDIENCE=... OKTA_MCP_AUTH_REQUIRED_SCOPES=...
+#   docker compose up --build
+#
+# Requests must send the public URL's host as the Host header, e.g.
+#   curl -H "Host: <public host>" -H "Authorization: Bearer <token>" ... http://127.0.0.1:8000/mcp
+
 services:
   okta-mcp-server:
     build:
       context: .
       dockerfile: Dockerfile
+    image: okta-mcp-server:local
     container_name: okta-mcp-server
+
     environment:
-      # Required: Okta Organization URL
-      - OKTA_ORG_URL=${OKTA_ORG_URL}
+      OKTA_MCP_TRANSPORT: streamable-http
+      OKTA_MCP_HTTP_HOST: 0.0.0.0
+      OKTA_MCP_HTTP_PORT: "8000"
+      OKTA_MCP_PUBLIC_URL: ${OKTA_MCP_PUBLIC_URL:?set OKTA_MCP_PUBLIC_URL (https URL the gateway calls)}
+      OKTA_MCP_AUTH_ISSUER: ${OKTA_MCP_AUTH_ISSUER:?set OKTA_MCP_AUTH_ISSUER}
+      OKTA_MCP_AUTH_AUDIENCE: ${OKTA_MCP_AUTH_AUDIENCE:?set OKTA_MCP_AUTH_AUDIENCE}
+      OKTA_MCP_AUTH_REQUIRED_SCOPES: ${OKTA_MCP_AUTH_REQUIRED_SCOPES:?set OKTA_MCP_AUTH_REQUIRED_SCOPES}
+      OKTA_MCP_AUTH_ALLOWED_CLIENT_IDS: ${OKTA_MCP_AUTH_ALLOWED_CLIENT_IDS:-}
+      OKTA_MCP_MAX_PAGES: ${OKTA_MCP_MAX_PAGES:-}
+      OKTA_ORG_URL: ${OKTA_ORG_URL:?set OKTA_ORG_URL}
+      OKTA_CLIENT_ID: ${OKTA_CLIENT_ID:?set OKTA_CLIENT_ID (API Services app)}
+      OKTA_KEY_ID: ${OKTA_KEY_ID:?set OKTA_KEY_ID}
+      OKTA_SCOPES: ${OKTA_SCOPES:?set OKTA_SCOPES (okta.*.read only)}
+      OKTA_PRIVATE_KEY_FILE: /run/secrets/okta_private_key
+      OKTA_LOG_LEVEL: ${OKTA_LOG_LEVEL:-INFO}
 
-      # Required: OAuth Client ID
-      - OKTA_CLIENT_ID=${OKTA_CLIENT_ID}
+    secrets:
+      - okta_private_key
 
-      # Required: API Scopes (space-separated)
-      - OKTA_SCOPES=${OKTA_SCOPES:-okta.users.read okta.groups.read}
+    # Published on loopback only, never on all host interfaces.
+    ports:
+      - "127.0.0.1:8000:8000"
 
-      # Optional: For Private Key JWT authentication (browserless)
-      - OKTA_PRIVATE_KEY=${OKTA_PRIVATE_KEY:-}
-      - OKTA_KEY_ID=${OKTA_KEY_ID:-}
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 512m
+    restart: "no"
 
-      # Optional: Logging configuration
-      - OKTA_LOG_LEVEL=${OKTA_LOG_LEVEL:-INFO}
-      - OKTA_LOG_FILE=${OKTA_LOG_FILE:-}
-
-    # Use stdin_open and tty for interactive sessions
-    stdin_open: true
-    tty: true
-
-    # restart: "no"
-
-    volumes:
-      - okta-keyring:/root/.local/share/python_keyring
-      - ./logs:/app/logs
+secrets:
+  okta_private_key:
+    # The PEM on the host. Keep it out of the repository (.gitignore / .dockerignore
+    # exclude *.pem). Its permissions must let UID 10001 read it.
+    file: ${OKTA_PRIVATE_KEY_PATH:?set OKTA_PRIVATE_KEY_PATH to the PEM file on the host}

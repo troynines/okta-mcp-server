@@ -1,8 +1,9 @@
 # SPEC: Okta MCP Server (fork), remote read-only mode
 
 Normative requirements for this fork's additions. Keywords follow RFC 2119/8174 (uppercase only).
-Rationale lives in [docs/adr/0001-remote-read-only-transport.md](docs/adr/0001-remote-read-only-transport.md);
-section numbers here match that ADR's Decision list. Behaviour inherited unchanged from upstream
+Rationale lives in [docs/adr/0001-remote-read-only-transport.md](docs/adr/0001-remote-read-only-transport.md)
+(§1–§8; section numbers match that ADR's Decision list), ADR 0002 (§1) and
+[ADR 0003](docs/adr/0003-egress-limits-and-deployment-hardening.md) (§5.5, §9–§10). Behaviour inherited unchanged from upstream
 (stdio mode, tool semantics) is out of scope for this document.
 
 ## §1 Transport (remote-only, ADR 0002)
@@ -43,6 +44,7 @@ section numbers here match that ADR's Decision list. Behaviour inherited unchang
 - 5.2 `OKTA_PRIVATE_KEY` (key material in an env var) MUST be refused in remote mode.
 - 5.3 One SDK client SHOULD be reused per process.
 - 5.4 Every HTTP call to Okta (OAuth token requests and Management API calls) MUST have a timeout. The SDK's default of 0 means none, so it is set explicitly.
+- 5.5 Management API access tokens MUST be DPoP-bound (RFC 9449), with the proof key held only in process memory.
 - Tests: `test_service_auth.py`.
 
 ## §6 One-time initialisation
@@ -60,3 +62,17 @@ section numbers here match that ADR's Decision list. Behaviour inherited unchang
 - 8.2 Requests carrying a browser `Origin` MUST be rejected.
 - 8.3 `/healthz` MAY be unauthenticated and MUST NOT return org or tool data.
 - Tests: `test_http_transport.py::test_foreign_host_header_rejected`, `::test_browser_origin_rejected`.
+
+## §9 Data-egress and logging limits (ADR 0003)
+- 9.1 Remote mode MUST refuse `OKTA_LOG_LEVEL` values `DEBUG` and `TRACE`, MUST refuse `OKTA_LOG_FILE`, and MUST pin the MCP SDK's own log level to the validated level.
+- 9.2 A `fetch_all` call MUST NOT fetch more pages than `OKTA_MCP_MAX_PAGES` (1–500; default 10 when unset). The cap MUST be enforced centrally, so neither a tool nor a tool argument can exceed it. A value outside 1–500 MUST be a configuration error.
+- 9.3 A token refused only by the `cid` allowlist MAY have its verified `cid` logged; the token itself MUST NOT be (§3.6).
+- Tests: `test_runtime_config.py::TestEgressAndLoggingLimits`, `test_fetch_cap.py`, `test_token_verifier.py::test_refused_client_id_logged_but_token_never_logged`.
+
+## §10 Deployment hardening (ADR 0003)
+- 10.1 The image MUST run as a fixed non-root UID (10001), MUST pin base images by digest, MUST install dependencies with `uv sync --frozen --no-dev`, and MUST NOT configure a plaintext keyring. Secrets MUST be excluded from the build context.
+- 10.2 The AKS namespace MUST enforce Pod Security `restricted`. The pod MUST run as non-root with a RuntimeDefault seccomp profile, a read-only root filesystem, no privilege escalation, all capabilities dropped, no Kubernetes API token, no host namespaces or hostPath, and a memory limit.
+- 10.3 The service-app private key MUST reach the pod only as a read-only file from Azure Key Vault (Secrets Store CSI, Workload Identity), MUST NOT be synced to a Kubernetes Secret, and MUST NOT appear in any environment variable or ConfigMap. The local compose file MUST likewise mount it as a file and publish on loopback only.
+- 10.4 Networking MUST be default-deny. Egress MUST exclude private ranges and the instance metadata endpoint. The Service MUST be cluster-internal, and the Ingress MUST use TLS and expose only `/mcp` and its protected-resource metadata.
+- 10.5 CI MUST fail on any fixable HIGH or CRITICAL vulnerability, or any secret, in the built image, and SHOULD rescan weekly.
+- Tests: `test_deployment_hardening.py`; 10.5 by `.github/workflows/container-scan.yml`.

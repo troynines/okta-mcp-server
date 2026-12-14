@@ -41,6 +41,21 @@ ENV_AUTH_AUDIENCE = "OKTA_MCP_AUTH_AUDIENCE"
 ENV_AUTH_REQUIRED_SCOPES = "OKTA_MCP_AUTH_REQUIRED_SCOPES"
 ENV_AUTH_ALLOWED_CLIENT_IDS = "OKTA_MCP_AUTH_ALLOWED_CLIENT_IDS"
 ENV_AUTH_JWKS_URI = "OKTA_MCP_AUTH_JWKS_URI"
+ENV_MAX_PAGES = "OKTA_MCP_MAX_PAGES"
+ENV_LOG_LEVEL = "OKTA_LOG_LEVEL"
+ENV_LOG_FILE = "OKTA_LOG_FILE"
+
+#: Upstream's fetch_all ceiling (pages). Remote mode uses a much lower cap.
+UPSTREAM_MAX_PAGES = 500
+#: Remote default: 10 pages (about 2,000 records at 200 per page) per tool call.
+#: Bounds how much directory data one (possibly prompt-injected) call can pull
+#: out (SPEC §9.2). Operators may raise it explicitly, up to UPSTREAM_MAX_PAGES.
+REMOTE_DEFAULT_MAX_PAGES = 10
+
+#: Remote-mode log levels. DEBUG/TRACE are refused: about 27 upstream debug
+#: lines log search filters and profile values (PII), which would defeat the
+#: audit log's names-only design (SPEC §9.1).
+_REMOTE_LOG_LEVELS = ("INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL")
 
 _TRUE = {"1", "true", "yes", "on"}
 _FALSE = {"0", "false", "no", "off"}
@@ -73,6 +88,9 @@ class RuntimeConfig:
     #: ``Host`` header values accepted by DNS-rebinding protection.
     allowed_hosts: tuple[str, ...] = ()
     auth: InboundAuthConfig | None = None
+    #: Ceiling on pages fetched by one ``fetch_all`` call (utils/pagination.py).
+    max_pages: int = UPSTREAM_MAX_PAGES
+    log_level: str = "INFO"
 
     @property
     def is_remote(self) -> bool:
@@ -169,6 +187,30 @@ def load_runtime_config(env: Mapping[str, str] | None = None) -> RuntimeConfig:
     client_ids_raw = _get(env, ENV_AUTH_ALLOWED_CLIENT_IDS)
     allowed_client_ids = frozenset(client_ids_raw.split()) if client_ids_raw else None
 
+    # ---- Data-egress and logging limits (SPEC §9) -------------------------
+    max_pages_raw = _get(env, ENV_MAX_PAGES)
+    if max_pages_raw:
+        try:
+            max_pages = int(max_pages_raw)
+        except ValueError as exc:
+            raise ConfigError(f"{ENV_MAX_PAGES} must be an integer") from exc
+        if not 1 <= max_pages <= UPSTREAM_MAX_PAGES:
+            raise ConfigError(f"{ENV_MAX_PAGES} must be between 1 and {UPSTREAM_MAX_PAGES}")
+    else:
+        max_pages = REMOTE_DEFAULT_MAX_PAGES
+
+    log_level = (_get(env, ENV_LOG_LEVEL) or "INFO").upper()
+    if log_level not in _REMOTE_LOG_LEVELS:
+        raise ConfigError(
+            f"{ENV_LOG_LEVEL}={log_level} is not allowed in remote mode (debug logs contain PII); "
+            f"use one of {list(_REMOTE_LOG_LEVELS)}"
+        )
+    if _get(env, ENV_LOG_FILE):
+        # Logs go to stdout for the cluster's log pipeline. A local file would
+        # leave audit records (and anything else) inside the pod, and it breaks
+        # the read-only root filesystem.
+        raise ConfigError(f"{ENV_LOG_FILE} is not supported in remote mode; logs go to stdout")
+
     jwks_raw = _get(env, ENV_AUTH_JWKS_URI)
     # Okta authorization servers publish signing keys at {issuer}/v1/keys.
     jwks_uri = _require_https_url(ENV_AUTH_JWKS_URI, jwks_raw, allow_path=True) if jwks_raw else f"{issuer}/v1/keys"
@@ -180,6 +222,8 @@ def load_runtime_config(env: Mapping[str, str] | None = None) -> RuntimeConfig:
         http_port=http_port,
         public_url=public_url,
         allowed_hosts=(public_host,),
+        max_pages=max_pages,
+        log_level=log_level,
         auth=InboundAuthConfig(
             issuer=issuer,
             audience=audience,
@@ -194,6 +238,14 @@ def load_runtime_config(env: Mapping[str, str] | None = None) -> RuntimeConfig:
 def get_runtime_config() -> RuntimeConfig:
     """Process-wide cached config. Tests call ``get_runtime_config.cache_clear()``."""
     return load_runtime_config()
+
+
+def max_fetch_pages() -> int:
+    """Page ceiling for fetch_all. Errors fall back to the remote default (fail closed)."""
+    try:
+        return get_runtime_config().max_pages
+    except ConfigError:
+        return REMOTE_DEFAULT_MAX_PAGES
 
 
 def is_read_only() -> bool:

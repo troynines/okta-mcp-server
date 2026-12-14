@@ -1,0 +1,12 @@
+# Dedicated namespace with the Pod Security Standard "restricted" profile
+# ENFORCED: the API server rejects any pod in it that runs as root, keeps
+# capabilities, allows privilege escalation, or lacks a seccomp profile.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: okta-mcp
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted

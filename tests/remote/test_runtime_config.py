@@ -94,3 +94,31 @@ class TestRemoteMode:
 def test_is_read_only_fails_closed_on_bad_config(monkeypatch):
     monkeypatch.setenv("OKTA_MCP_READ_ONLY", "maybe")
     assert is_read_only() is True
+
+
+class TestEgressAndLoggingLimits:
+    """SPEC §9: PII-bearing debug logs and bulk extraction are bounded in remote mode."""
+
+    @pytest.mark.parametrize("level", ["DEBUG", "debug", "TRACE"])
+    def test_debug_and_trace_refused(self, level):
+        with pytest.raises(ConfigError, match="OKTA_LOG_LEVEL"):
+            load_runtime_config(remote_env(OKTA_LOG_LEVEL=level))
+
+    @pytest.mark.parametrize("level,expected", [("", "INFO"), ("warning", "WARNING"), ("ERROR", "ERROR")])
+    def test_safe_levels_accepted(self, level, expected):
+        assert load_runtime_config(remote_env(OKTA_LOG_LEVEL=level)).log_level == expected
+
+    def test_log_file_refused(self):
+        with pytest.raises(ConfigError, match="OKTA_LOG_FILE"):
+            load_runtime_config(remote_env(OKTA_LOG_FILE="/tmp/okta.log"))
+
+    def test_max_pages_defaults_low(self):
+        assert load_runtime_config(remote_env()).max_pages == 10
+
+    def test_max_pages_explicit(self):
+        assert load_runtime_config(remote_env(OKTA_MCP_MAX_PAGES="50")).max_pages == 50
+
+    @pytest.mark.parametrize("value", ["0", "501", "many", "-1"])
+    def test_max_pages_out_of_range_refused(self, value):
+        with pytest.raises(ConfigError, match="OKTA_MCP_MAX_PAGES"):
+            load_runtime_config(remote_env(OKTA_MCP_MAX_PAGES=value))

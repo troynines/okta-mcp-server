@@ -6,8 +6,9 @@ At Okta we take the protection of our customers’ data very seriously. If you n
 ## Threat Model (fork: remote read-only mode)
 
 Scope: the Streamable HTTP, read-only deployment behind Okta Agent Gateway described in
-[ADR 0001](docs/adr/0001-remote-read-only-transport.md), [ADR 0002](docs/adr/0002-disable-stdio-transport.md) and
-[SPEC.md](SPEC.md). The stdio transport is disabled; its code is unreachable but still ships in the image.
+[ADR 0001](docs/adr/0001-remote-read-only-transport.md), [ADR 0002](docs/adr/0002-disable-stdio-transport.md),
+[ADR 0003](docs/adr/0003-egress-limits-and-deployment-hardening.md) and [SPEC.md](SPEC.md). Deployment: AKS
+([deploy/k8s](deploy/k8s/README.md)); Okta configuration: [docs/okta-tenant-setup.md](docs/okta-tenant-setup.md). The stdio transport is disabled; its code is unreachable but still ships in the image.
 
 ### Assets
 - The API Services app **private key**, and the Management API access token derived from it.
@@ -29,10 +30,14 @@ Scope: the Streamable HTTP, read-only deployment behind Okta Agent Gateway descr
 | **T**ampering through local side effects (file writes) | `export_users_csv` (caller-chosen file path) is excluded from read-only mode | Implemented |
 | **E**levation through the disabled stdio path (device flow, write tools, auto-confirm) | `main()` refuses non-remote transports; the lifespan refuses unless the remote context exists, which also blocks `mcp run`/`mcp dev`; no `PlaintextKeyring` in the image | Implemented |
 | **R**epudiation: who read which user? | Per-call `audit` log line with token `sub`/`cid`/`uid`, tool and outcome | Implemented; whether `sub` is the human must be confirmed in the tenant |
-| **I**nformation disclosure: the key leaks | Key read from a file only (env var refused); never logged; Key Vault CSI mount (part 3) | Implemented (code) |
-| **I**nformation disclosure: tokens or PII in logs | Tokens never logged; audit logs argument *names* only; tracebacks are not returned to clients unless `OKTA_MCP_INCLUDE_RAW` is set | Partial: about 27 existing DEBUG lines still log filters and profile values |
-| **I**nformation disclosure: an LLM exfiltrates PII through other tools | Out of the server's reach: run the MCP client with no outbound/web tools; NetworkPolicy egress limited to the Okta org (part 3) | Planned |
-| **D**enial of service | `fetch_all` capped at 500 pages; Okta rate limits; auth-call timeouts | Partial: no per-caller rate limit yet |
+| **I**nformation disclosure: the key leaks | Key read from a file only (env var refused); never logged; mounted read-only from Key Vault via Secrets Store CSI + Workload Identity, never synced to a Kubernetes Secret; excluded from the build context and git | Implemented |
+| **I**nformation disclosure: a Management API token leaks | Tokens are DPoP-bound to an in-memory key (SPEC §5.5), so a copied token cannot be replayed | Implemented |
+| **I**nformation disclosure: tokens or PII in logs | Tokens never logged; audit logs argument *names* only; `DEBUG`/`TRACE` and `OKTA_LOG_FILE` refused in remote mode, and the SDK log level pinned (SPEC §9.1); tracebacks are not returned to clients unless `OKTA_MCP_INCLUDE_RAW` is set | Implemented |
+| **I**nformation disclosure: bulk export by a prompt-injected agent | `fetch_all` capped deployment-wide at `OKTA_MCP_MAX_PAGES` (default 10 pages), which tool arguments cannot raise (SPEC §9.2); per-person volume alert on the audit log | Implemented |
+| **I**nformation disclosure: an LLM exfiltrates PII through other tools | Out of the server's reach: run the MCP client with no outbound/web tools. Server egress: default-deny NetworkPolicy, HTTPS to public IPs only (no private ranges, no IMDS) | Partial: FQDN restriction to the Okta org needs Cilium/Azure Firewall |
+| **D**enial of service | `fetch_all` page cap; 30 s SDK timeouts; pod CPU/memory limits; 2 replicas + PDB; Okta rate limits | Partial: no per-caller rate limit yet (ingress-controller specific) |
+| **E**levation: container escape or code tampering | Non-root UID 10001; read-only root FS; all capabilities dropped; no privilege escalation; seccomp RuntimeDefault; Pod Security `restricted` enforced; no Kubernetes API token; root-owned code; no pip in the image (SPEC §10) | Implemented; CI-tested |
+| **T**ampering: vulnerable or swapped image | Digest-pinned bases; `uv sync --frozen`; Trivy blocks fixable HIGH/CRITICAL CVEs and secrets, weekly rescan; image deployed by digest | Partial: no image signing / admission verification yet |
 | **E**levation via a forgotten tool registration | The registry-completeness test fails CI; read-only mode is an allowlist, so unregistered tools are removed | Implemented |
 | **E**levation via an MCP SDK change to the private `_tool_manager` | `verify_read_only` checks the public API and aborts startup | Implemented |
 

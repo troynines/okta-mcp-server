@@ -1,0 +1,31 @@
+# Non-secret configuration. The server validates every value at startup and
+# refuses to start on anything missing, non-https, or not read-only (SPEC §2).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: okta-mcp-config
+  namespace: okta-mcp
+data:
+  OKTA_MCP_TRANSPORT: streamable-http
+  OKTA_MCP_HTTP_HOST: 0.0.0.0
+  OKTA_MCP_HTTP_PORT: "8000"
+  OKTA_LOG_LEVEL: INFO
+  # Pages per fetch_all call (default 10 when unset; 1-500).
+  OKTA_MCP_MAX_PAGES: "10"
+
+  # The HTTPS URL Okta Agent Gateway calls (must match the Ingress host + /mcp).
+  OKTA_MCP_PUBLIC_URL: REPLACE_PUBLIC_URL
+  # Inbound token checks: the custom authorization server that issues the
+  # gateway's tokens (docs/okta-tenant-setup.md, step 2).
+  OKTA_MCP_AUTH_ISSUER: REPLACE_AUTH_ISSUER
+  OKTA_MCP_AUTH_AUDIENCE: REPLACE_AUTH_AUDIENCE
+  OKTA_MCP_AUTH_REQUIRED_SCOPES: okta-mcp.read
+  # Client id(s) of the gateway. Set it: the server only warns when it is empty.
+  OKTA_MCP_AUTH_ALLOWED_CLIENT_IDS: REPLACE_GATEWAY_CLIENT_ID
+
+  # Outbound: the API Services app (Private Key JWT, read-only scopes only).
+  OKTA_ORG_URL: REPLACE_OKTA_ORG_URL
+  OKTA_CLIENT_ID: REPLACE_SERVICE_APP_CLIENT_ID
+  OKTA_KEY_ID: REPLACE_SERVICE_APP_KEY_ID
+  OKTA_SCOPES: REPLACE_OKTA_READ_SCOPES
+  OKTA_PRIVATE_KEY_FILE: /mnt/okta-secrets/okta-private-key.pem

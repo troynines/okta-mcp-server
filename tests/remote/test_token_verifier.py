@@ -104,3 +104,21 @@ async def test_jwks_failure_rejects(monkeypatch):
 
     cfg = load_runtime_config(remote_env()).auth
     assert await OktaJWTVerifier(cfg, jwks_client=Broken()).verify_token(mint(KEY)) is None
+
+
+@pytest.mark.asyncio
+async def test_refused_client_id_logged_but_token_never_logged():
+    """SPEC §9.3 / §3.6: the verified cid helps set the allowlist; the token stays out of logs."""
+    from loguru import logger
+
+    messages: list[str] = []
+    sink_id = logger.add(lambda m: messages.append(str(m)), level="DEBUG")
+    try:
+        token = mint(KEY, cid="0oa-unlisted")
+        assert await _verifier(OKTA_MCP_AUTH_ALLOWED_CLIENT_IDS="0oa-gateway").verify_token(token) is None
+    finally:
+        logger.remove(sink_id)
+    logged = "".join(messages)
+    assert "0oa-unlisted" in logged
+    assert token not in logged
+    assert token.split(".")[1] not in logged  # not even the payload segment

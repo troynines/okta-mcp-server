@@ -840,7 +840,8 @@ In remote mode the server:
 
 - **Requires a valid Okta-issued JWT on every request.** It checks the RS256 signature against the authorization server's JWKS, plus `iss`, `aud`, `exp`/`iat`/`nbf`, the required `scp` scope(s) and, optionally, an allowlist of client IDs (`cid`). A missing or invalid token gets `401`.
 - **Is read-only, and this cannot be turned off.** It refuses to start if `OKTA_SCOPES` contains any write scope. It exposes only an allowlist of read tools, and it re-checks the public tool list at startup and aborts if any other tool is still listed.
-- **Calls Okta as an API Services app** using the Okta SDK's Private Key JWT mode, with the key read from a **file**. It does not use keyring, the device flow or a browser.
+- **Calls Okta as an API Services app** using the Okta SDK's Private Key JWT mode, with the key read from a **file** and **DPoP-bound** access tokens. It does not use keyring, the device flow or a browser.
+- **Limits bulk reads:** `fetch_all` stops at `OKTA_MCP_MAX_PAGES` (default 10 pages) and says it was truncated.
 - **Writes one `audit` log line per tool call.** Each line holds the caller's token `sub`/`cid`/`uid`, the tool name, the outcome and the duration. Only argument *names* are logged, never their values.
 - Accepts only its public host in the `Host` header, rejects browser `Origin`s, and serves an unauthenticated `GET /healthz` for Kubernetes probes.
 
@@ -863,8 +864,19 @@ All of these are **required** unless marked optional. Remote mode refuses to sta
 | `OKTA_SCOPES` | Space-separated **`okta.*.read`** scopes only. |
 | `OKTA_KEY_ID` | `kid` of that app's public key. |
 | `OKTA_PRIVATE_KEY_FILE` | Path to the PEM private key (e.g. a Key Vault CSI mount). `OKTA_PRIVATE_KEY` is rejected in remote mode. |
+| `OKTA_MCP_MAX_PAGES` | *Optional.* Most pages one `fetch_all` call may fetch, 1–500. Default **10** (about 2,000 records). Tool arguments cannot raise it ([ADR 0003](docs/adr/0003-egress-limits-and-deployment-hardening.md)). |
+| `OKTA_LOG_LEVEL` | *Optional.* `INFO` (default), `SUCCESS`, `WARNING`, `ERROR` or `CRITICAL`. `DEBUG`/`TRACE` are **refused** in remote mode because debug lines contain search filters and profile values. |
+
+`OKTA_LOG_FILE` is refused in remote mode: logs go to stdout only, for the cluster's log pipeline.
 
 Read-only mode is always on (`OKTA_MCP_READ_ONLY=false` is refused).
+
+### Deploying
+
+- **Okta tenant:** follow [`docs/okta-tenant-setup.md`](docs/okta-tenant-setup.md) (service app, custom authorization server, AI agent, gateway, group and MFA).
+- **AKS:** manifests and steps in [`deploy/k8s/`](deploy/k8s/README.md) (Key Vault CSI + Workload Identity, Pod Security restricted, default-deny NetworkPolicy, audit-log queries).
+- **Local test against a non-production org:** `docker compose up --build`. The compose file runs the same hardened image read-only, binds to `127.0.0.1` only, mounts the key as a file, and refuses to start until every required variable is set (see the comments at the top of `docker-compose.yml`).
+- The image is multi-stage, runs as UID 10001, and is scanned in CI (`.github/workflows/container-scan.yml`), which fails on fixable HIGH/CRITICAL CVEs or secrets.
 
 > [!IMPORTANT]
 > In remote mode every Management API call is made as the **service app**, so Okta's System Log cannot tell individual users apart. Use the server's `audit` log lines (`record.extra.audit == true`) for per-person attribution, and confirm in your tenant that the gateway's token carries the user in `sub`.

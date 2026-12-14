@@ -80,3 +80,9 @@ venv.bak/
 #  refer to https://docs.cursor.com/context/ignore-files
 .cursorignore
 .cursorindexingignore
+
+# Private keys / certificates: never commit (service-app key lives in Azure Key Vault)
+*.pem
+*.key
+*.p12
+*.pfx

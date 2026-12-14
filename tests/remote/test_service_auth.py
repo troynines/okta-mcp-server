@@ -97,3 +97,10 @@ class TestServiceAuthManager:
         client = ServiceAuthManager(_env(key_file)).get_client()
         timeout = client.get_request_executor()._http_client._timeout
         assert timeout.total == 30
+
+    def test_real_sdk_enables_dpop(self, key_file):
+        """SPEC §5.5: Management API tokens are DPoP-bound to an in-memory key."""
+        client = ServiceAuthManager(_env(key_file)).get_client()
+        oauth = client.get_request_executor()._oauth
+        assert oauth._dpop_enabled is True
+        assert oauth._dpop_generator is not None  # crypto deps present; key generated in memory

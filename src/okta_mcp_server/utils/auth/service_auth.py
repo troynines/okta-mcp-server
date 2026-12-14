@@ -125,6 +125,11 @@ class ServiceAuthManager:
                     "kid": self.key_id,
                     "userAgent": USER_AGENT,
                     "requestTimeout": SDK_REQUEST_TIMEOUT_SECONDS,
+                    # DPoP (RFC 9449) binds the Management API token to a key the
+                    # SDK generates in memory (rotated every 24 h). A leaked token
+                    # is then useless without that key. Okta requires DPoP by
+                    # default for new API Services apps (SPEC §5.5).
+                    "dpopEnabled": True,
                 }
             )
         return self._client
