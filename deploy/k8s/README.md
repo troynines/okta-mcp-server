@@ -32,6 +32,11 @@ You need the following. Every value goes into a `REPLACE_` placeholder.
   `system:serviceaccount:okta-mcp:okta-mcp-server`.
 - An **ACR** the cluster can pull from, an **ingress controller**, and a **TLS
   certificate** for the public host (e.g. cert-manager or Key Vault).
+  `networkpolicy.yaml` admits traffic from the controller's **namespace**, which
+  fits an in-cluster controller (ingress-nginx, application routing add-on). With
+  **Application Gateway (AGIC) or Application Gateway for Containers**, traffic
+  comes from the gateway's subnet: swap the `namespaceSelector` for an `ipBlock` of
+  that subnet, or the pods will be unreachable.
 
 ## Build, push, deploy
 

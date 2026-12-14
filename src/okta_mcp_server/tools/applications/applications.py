@@ -47,6 +47,7 @@ from okta_mcp_server.utils.client import get_okta_client
 from okta_mcp_server.utils.elicitation import DeactivateConfirmation, DeleteConfirmation, elicit_or_fallback
 from okta_mcp_server.utils.messages import DEACTIVATE_APPLICATION, DELETE_APPLICATION
 from okta_mcp_server.utils.pagination import build_query_params, create_paginated_response, extract_after_cursor, paginate_all_results
+from okta_mcp_server.utils.runtime_config import max_fetch_pages
 from okta_mcp_server.utils.scope_guard import require_scopes
 from okta_mcp_server.utils.serialization import json_response, none_body_error
 from okta_mcp_server.utils.validation import validate_ids
@@ -632,8 +633,11 @@ async def list_catalog_apps(
         seen_names = {a["name"] for a in apps if isinstance(a, dict) and a.get("name")}
         pages_fetched = 1
         pagination_info: Dict[str, Any] = {"stopped_early": False, "stop_reason": None}
+        # This loop does not use paginate_all_results, so it applies the
+        # deployment-wide fetch_all cap itself (SPEC §9.2, ADR 0003).
+        max_pages = min(_CATALOG_MAX_PAGES, max_fetch_pages())
 
-        while cursor and pages_fetched < _CATALOG_MAX_PAGES:
+        while cursor and pages_fetched < max_pages:
             await asyncio.sleep(_CATALOG_PAGE_DELAY_SECONDS)
             next_params = dict(query_params)
             next_params["after"] = cursor
@@ -665,10 +669,10 @@ async def list_catalog_apps(
 
             cursor = _catalog_next_cursor(page, exhausted_below)
 
-        if cursor and pages_fetched >= _CATALOG_MAX_PAGES:
+        if cursor and pages_fetched >= max_pages:
             pagination_info["stopped_early"] = True
-            pagination_info["stop_reason"] = f"Reached maximum page limit ({_CATALOG_MAX_PAGES})"
-            logger.warning(f"Stopped catalog pagination at {_CATALOG_MAX_PAGES} pages limit")
+            pagination_info["stop_reason"] = f"Reached maximum page limit ({max_pages})"
+            logger.warning(f"Stopped catalog pagination at {max_pages} pages limit")
 
         pagination_info["pages_fetched"] = pages_fetched
         pagination_info["total_items"] = len(all_apps)

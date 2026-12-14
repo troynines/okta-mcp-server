@@ -57,8 +57,9 @@ Okta admins through Okta Agent Gateway.
    `dpopEnabled: True`, so each Management API access token is bound to an RSA
    key the SDK generates in memory and rotates every 24 hours. A token copied
    out of the process (from a log line or a heap dump) cannot be replayed
-   without that key. This also matches Okta's default for new API Services
-   apps, which require DPoP, so the runbook does not ask anyone to weaken it.
+   without that key. The service app must have Okta's "Require DPoP header in
+   token requests" setting enabled; the runbook says to enable or confirm it,
+   and the preview-org checklist proves the org accepts the server's tokens.
 
 ## Consequences
 

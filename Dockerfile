@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-#
 # Hardened image for the remote, read-only Okta MCP Server (ADR 0001 / ADR 0002).
 #
 # - Multi-stage: build tools (uv) never reach the runtime image.

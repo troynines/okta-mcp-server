@@ -62,6 +62,11 @@ class TestImage:
         assert external
         assert all("@sha256:" in r for r in external), external
 
+    def test_no_unpinned_buildkit_frontend(self):
+        # `# syntax=` pulls a frontend image at build time; it must be digest-pinned if present.
+        for ref in re.findall(r"^#\s*syntax=(\S+)", self.dockerfile, re.MULTILINE):
+            assert "@sha256:" in ref, ref
+
     def test_dependencies_installed_frozen_without_dev(self):
         syncs = re.findall(r"uv sync ([^\n]+)", self.dockerfile)
         assert syncs

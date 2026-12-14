@@ -24,7 +24,12 @@ spec:
       app.kubernetes.io/name: okta-mcp-server
   policyTypes: [Ingress, Egress]
   ingress:
-    # From the ingress controller only.
+    # From the ingress controller only. This selector works for an IN-CLUSTER
+    # controller (e.g. ingress-nginx, the AKS application routing add-on).
+    # With Azure Application Gateway (AGIC) or Application Gateway for
+    # Containers, traffic comes from the gateway's subnet instead: replace this
+    # namespaceSelector with  - ipBlock: {cidr: <gateway subnet CIDR>}
+    # or the pods are unreachable.
     - from:
         - namespaceSelector:
             matchLabels:

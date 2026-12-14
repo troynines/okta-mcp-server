@@ -8,10 +8,11 @@ All notable changes to this project will be documented in this file.
 - The Dockerfile no longer sets `PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring`.
 - **Dockerfile rebuilt as a hardened multi-stage image** (ADR 0003, SPEC §10.1). `uv` stays in the builder stage. Dependencies come from `uv.lock` (`--frozen --no-dev`) and the project is installed non-editable. The image runs as fixed UID/GID `10001` and the code is root-owned. Bytecode is precompiled, so it runs on a read-only root filesystem. `pip` is removed, Debian security updates are applied, and the base is bumped to a current `python:3.13-slim` digest. A Trivy scan of the old base found 59 fixable HIGH/CRITICAL OS CVEs; the new image has none.
 - **`docker-compose.yml` replaced** with a local harness for remote mode. The old file was for stdio and broke once stdio was disabled. Every required variable uses `${VAR:?}`, the key is a compose secret (file), the port is published on `127.0.0.1` only, and the container runs `read_only` with `cap_drop: ALL` and `no-new-privileges`.
+- The Dockerfile no longer has a `# syntax=docker/dockerfile:1` line. It pulled an unpinned BuildKit frontend image at build time.
 - `.dockerignore` excludes `.env*`, `*.pem`/`*.key`, `deploy/` and `docs/`; `.gitignore` excludes private-key files.
 - **Remote mode refuses `OKTA_LOG_LEVEL=DEBUG`/`TRACE` and `OKTA_LOG_FILE`** (SPEC §9.1). The MCP SDK's log level is pinned to the validated level.
-- **`fetch_all` is capped deployment-wide** by `OKTA_MCP_MAX_PAGES` (default 10, range 1–500), enforced in `paginate_all_results` (SPEC §9.2). Upstream allowed 500 pages per call.
-- **Okta Management API tokens are DPoP-bound** (`dpopEnabled: True`, SPEC §5.5). This matches Okta's default for new API Services apps.
+- **`fetch_all` is capped deployment-wide** by `OKTA_MCP_MAX_PAGES` (default 10, range 1–500), enforced in `paginate_all_results` (SPEC §9.2). Upstream allowed 500 pages per call. `list_catalog_apps`, which has its own pagination loop, applies the same cap. The internal duplicate-check loops in three write tools are exempt, because those tools are never exposed in read-only mode.
+- **Okta Management API tokens are DPoP-bound** (`dpopEnabled: True`, SPEC §5.5). The service app must have "Require DPoP header in token requests" enabled (see `docs/okta-tenant-setup.md`).
 - A token that is validly signed but refused by the `cid` allowlist now logs that `cid`, so the gateway's client id can be found when the allowlist is first set (SPEC §9.3).
 - The upstream stdio-lifespan tests are replaced by tests that the lifespan and entry point refuse stdio.
 

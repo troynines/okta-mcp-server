@@ -67,3 +67,29 @@ def test_fastmcp_log_level_pinned():
     assert _fastmcp_kwargs(load_runtime_config(remote_env()))["log_level"] == "INFO"
     assert _fastmcp_kwargs(load_runtime_config(remote_env(OKTA_LOG_LEVEL="SUCCESS")))["log_level"] == "INFO"
     assert _fastmcp_kwargs(load_runtime_config(remote_env(OKTA_LOG_LEVEL="ERROR")))["log_level"] == "ERROR"
+
+
+@pytest.mark.asyncio
+async def test_oin_catalog_walk_respects_cap(monkeypatch):
+    """SPEC §9.2: list_catalog_apps has its own loop; it must apply the same cap."""
+    import json
+    from unittest.mock import patch
+
+    from okta_mcp_server.tools.applications.applications import list_catalog_apps
+    from tests.test_oin_catalog import _client_paged, _make_ctx
+
+    for key, value in remote_env(OKTA_MCP_MAX_PAGES="2").items():
+        monkeypatch.setenv(key, value)
+    get_runtime_config.cache_clear()
+
+    # Ten full pages are available; only two may be fetched.
+    pages = [json.dumps([{"name": f"app_{p}_{i}"} for i in range(2)]) for p in range(10)]
+    client = _client_paged(pages)
+    with patch("okta_mcp_server.tools.applications.applications.get_okta_client", return_value=client):
+        result = await list_catalog_apps(ctx=_make_ctx(), limit=2, fetch_all=True)
+
+    assert result["pagination_info"]["pages_fetched"] == 2
+    assert result["pagination_info"]["stopped_early"] is True
+    assert "2" in result["pagination_info"]["stop_reason"]
+    assert result["has_more"] is True
+    assert client.get_request_executor.return_value.execute.await_count == 2  # no third request fired

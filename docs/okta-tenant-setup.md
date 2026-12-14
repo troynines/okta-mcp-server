@@ -47,12 +47,15 @@ scopes granted, and by the admin role assigned. Okta requires both.
       print(json.dumps({'kty':k['kty'],'e':k['e'],'n':k['n'],'use':'sig'}))" okta-mcp-key.pem
    ```
 
-2. **Create the app:** *Applications → Create App Integration → API Services*.
+2. **Create the app:** *Applications* (newer consoles: *Applications and Resources → Applications*)
+   → *Create App Integration* → **API Services**.
    Name it `okta-mcp-server (read-only)`.
 3. **Client authentication:** *Public key / Private key*. Add the JWK from step 1.
    Note the **Client ID** (`OKTA_CLIENT_ID`) and the key's **KID** (`OKTA_KEY_ID`).
-4. **DPoP:** leave **"Require Demonstrating Proof of Possession (DPoP) header"
-   enabled**. The server always uses DPoP (SPEC §5.5), so the token is useless if stolen.
+4. **DPoP:** **enable** (or confirm it is enabled) **"Require Demonstrating Proof of
+   Possession (DPoP) header in token requests"**. The server always sends DPoP proofs
+   (SPEC §5.5), so the app and the server must agree. A stolen token is then useless
+   without the server's in-memory key.
 5. **Okta API Scopes:** grant **only** the `okta.*.read` scopes for the tools you
    want (see the README "Scope → Tool mapping"). Grant no `.manage` scope: the
    server refuses to start if `OKTA_SCOPES` contains one. Put the same list in
@@ -121,6 +124,9 @@ beta UI may differ, so set these properties wherever they appear:
 The gateway's beta documentation does not say what its downstream tokens contain.
 Check these with a real call through the gateway:
 
+- [ ] **A tool call through the gateway succeeds.** This proves the org accepts the
+      server's DPoP-bound service token. If every call fails with an Okta auth
+      error, check the DPoP setting in step 1.4.
 - [ ] **Issuer and audience** match `OKTA_MCP_AUTH_ISSUER` / `OKTA_MCP_AUTH_AUDIENCE`
       (otherwise the server returns `401`).
 - [ ] **`cid`:** deploy first with `OKTA_MCP_AUTH_ALLOWED_CLIENT_IDS` set to a dummy

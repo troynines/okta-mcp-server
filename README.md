@@ -904,6 +904,9 @@ The MCP Server will automatically initiate the appropriate authentication flow b
 
 ## 🩺 Troubleshooting
 
+> [!IMPORTANT]
+> **This fork runs only in remote mode, where `OKTA_LOG_LEVEL=DEBUG`/`TRACE` and `OKTA_LOG_FILE` are refused at startup** ([ADR 0003](docs/adr/0003-egress-limits-and-deployment-hardening.md)), because debug lines contain search filters and profile values. The debug-mode and log-file steps below are upstream (stdio) guidance and do not apply. To troubleshoot here: read the pod's stdout logs and the `audit` lines (see [`deploy/k8s/README.md`](deploy/k8s/README.md)), and reproduce problems against a **non-production** org with `docker compose up`.
+
 When encountering issues with the Okta Open Source MCP Server, several troubleshooting options are available to help diagnose and resolve problems.
 
 ### 🐞 Debug Mode

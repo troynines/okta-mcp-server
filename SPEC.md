@@ -65,9 +65,9 @@ Rationale lives in [docs/adr/0001-remote-read-only-transport.md](docs/adr/0001-r
 
 ## §9 Data-egress and logging limits (ADR 0003)
 - 9.1 Remote mode MUST refuse `OKTA_LOG_LEVEL` values `DEBUG` and `TRACE`, MUST refuse `OKTA_LOG_FILE`, and MUST pin the MCP SDK's own log level to the validated level.
-- 9.2 A `fetch_all` call MUST NOT fetch more pages than `OKTA_MCP_MAX_PAGES` (1–500; default 10 when unset). The cap MUST be enforced centrally, so neither a tool nor a tool argument can exceed it. A value outside 1–500 MUST be a configuration error.
+- 9.2 A `fetch_all` call MUST NOT fetch more pages than `OKTA_MCP_MAX_PAGES` (1–500; default 10 when unset). The cap MUST be enforced centrally (`paginate_all_results`), so neither a tool nor a tool argument can exceed it. A read tool with its own pagination loop (today: `list_catalog_apps`) MUST apply the same cap via `max_fetch_pages()`. Internal duplicate-check loops in write tools (`create_brand`, `create_email_domain`, `create_email_customization`) are out of scope: they return no listed data and are never exposed in read-only mode (§4.3). A value outside 1–500 MUST be a configuration error.
 - 9.3 A token refused only by the `cid` allowlist MAY have its verified `cid` logged; the token itself MUST NOT be (§3.6).
-- Tests: `test_runtime_config.py::TestEgressAndLoggingLimits`, `test_fetch_cap.py`, `test_token_verifier.py::test_refused_client_id_logged_but_token_never_logged`.
+- Tests: `test_runtime_config.py::TestEgressAndLoggingLimits`, `test_fetch_cap.py` (incl. `::test_oin_catalog_walk_respects_cap`), `test_token_verifier.py::test_refused_client_id_logged_but_token_never_logged`.
 
 ## §10 Deployment hardening (ADR 0003)
 - 10.1 The image MUST run as a fixed non-root UID (10001), MUST pin base images by digest, MUST install dependencies with `uv sync --frozen --no-dev`, and MUST NOT configure a plaintext keyring. Secrets MUST be excluded from the build context.
