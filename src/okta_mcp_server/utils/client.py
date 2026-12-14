@@ -10,10 +10,18 @@ from loguru import logger
 from okta.client import Client as OktaClient
 
 from okta_mcp_server.utils.auth.auth_manager import SERVICE_NAME, OktaAuthManager
+from okta_mcp_server.utils.auth.service_auth import ServiceAuthManager
 
 
-async def get_okta_client(manager: OktaAuthManager) -> OktaClient:
-    """Initialize and return an Okta client"""
+async def get_okta_client(manager: OktaAuthManager | ServiceAuthManager) -> OktaClient:
+    """Initialize and return an Okta client.
+
+    Remote mode (ADR 0001 §5): return the single cached SDK client that
+    authenticates itself with private_key_jwt. No keyring, no per-call token.
+    Stdio mode: upstream behaviour, a Bearer token read from the OS keyring.
+    """
+    if isinstance(manager, ServiceAuthManager):
+        return manager.get_client()
     logger.debug("Initializing Okta client")
     if not await manager.is_valid_token():
         logger.warning("Token is invalid or expired, re-authenticating")

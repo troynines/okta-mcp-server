@@ -5,36 +5,89 @@
 # Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and limitations under the License.
 
+import asyncio
 import os
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from typing import Any
 
 from loguru import logger
 from mcp.server.fastmcp import FastMCP
+from starlette.requests import Request
+from starlette.responses import JSONResponse
 
+from okta_mcp_server.utils.audit import audited
 from okta_mcp_server.utils.auth.auth_manager import OktaAuthManager
-from okta_mcp_server.utils.scope_guard import get_disabled_tools, get_startup_scopes, prune_tools_by_scope
+from okta_mcp_server.utils.auth.service_auth import ServiceAuthManager
+from okta_mcp_server.utils.runtime_config import ConfigError, RuntimeConfig, get_runtime_config
+from okta_mcp_server.utils.scope_guard import (
+    enforce_read_only,
+    get_disabled_tools,
+    get_startup_scopes,
+    prune_tools_by_scope,
+    verify_read_only,
+)
 from okta_mcp_server.utils.serialization import json_response
 
 LOG_FILE = os.environ.get("OKTA_LOG_FILE")
 
+# Transport/security mode is decided once, at import, because FastMCP validates
+# its auth settings in __init__ and every tool module imports `mcp` from here.
+# A bad remote configuration must stop the process before anything listens.
+try:
+    RUNTIME_CONFIG: RuntimeConfig = get_runtime_config()
+except ConfigError as _exc:
+    logger.error(f"Invalid runtime configuration: {_exc}")
+    sys.exit(1)
+
 
 @dataclass
 class OktaAppContext:
-    okta_auth_manager: OktaAuthManager
+    okta_auth_manager: OktaAuthManager | ServiceAuthManager
+
+
+#: Built exactly once per process. In stateless Streamable HTTP the SDK enters
+#: the lifespan on EVERY request (ADR 0001, Context), so the lifespan below must
+#: only hand out this pre-built context, never re-authenticate or re-prune.
+_APP_CONTEXT: OktaAppContext | None = None
+
+
+def _check_scopes_read_only(scopes: str) -> None:
+    """Fail closed if a read-only deployment is configured with any non-read Okta scope."""
+    writes = sorted(s for s in scopes.split() if s.startswith("okta.") and not s.endswith(".read"))
+    if writes:
+        raise ConfigError(f"Read-only mode forbids these scopes in OKTA_SCOPES: {writes}")
+
+
+async def _apply_read_only(server: FastMCP) -> None:
+    enforce_read_only(server)
+    await verify_read_only(server)  # raises ReadOnlyViolation → startup aborts
 
 
 @asynccontextmanager
 async def okta_authorisation_flow(server: FastMCP) -> AsyncIterator[OktaAppContext]:
     """
-    Manages the application lifecycle. It initializes the OktaManager on startup,
-    re-using a cached token from the OS keyring when one is still valid, and yields
-    the context for use in tools.
+    Manages the application lifecycle. In remote mode the context was built in
+    main() and is simply yielded. In stdio mode it initializes the OktaManager on
+    first entry, re-using a cached token from the OS keyring when one is still
+    valid, and caches the result.
     """
+    global _APP_CONTEXT
+    if _APP_CONTEXT is not None:
+        yield _APP_CONTEXT
+        return
+
     logger.info("Starting Okta authorization flow")
     manager = OktaAuthManager()
+
+    if RUNTIME_CONFIG.read_only:
+        try:
+            _check_scopes_read_only(manager.scopes)
+        except ConfigError as exc:
+            logger.error(str(exc))
+            sys.exit(1)
 
     if manager.is_cached_token_valid():
         logger.info("Re-using cached Okta token from keyring; skipping interactive auth")
@@ -45,11 +98,61 @@ async def okta_authorisation_flow(server: FastMCP) -> AsyncIterator[OktaAppConte
         logger.info("Okta authentication completed (refresh or new auth)")
 
     prune_tools_by_scope(server, manager)
+    if RUNTIME_CONFIG.read_only:
+        await _apply_read_only(server)
 
-    yield OktaAppContext(okta_auth_manager=manager)
+    _APP_CONTEXT = OktaAppContext(okta_auth_manager=manager)
+    yield _APP_CONTEXT
 
 
-mcp = FastMCP("Okta IDaaS MCP Server", lifespan=okta_authorisation_flow)
+def _fastmcp_kwargs(config: RuntimeConfig) -> dict[str, Any]:
+    """Constructor arguments for FastMCP. Empty (upstream defaults) in stdio mode."""
+    if not config.is_remote:
+        return {}
+
+    from mcp.server.auth.settings import AuthSettings
+    from mcp.server.transport_security import TransportSecuritySettings
+    from pydantic import AnyHttpUrl
+
+    from okta_mcp_server.utils.auth.token_verifier import OktaJWTVerifier
+
+    assert config.auth is not None  # guaranteed by load_runtime_config
+    return {
+        "host": config.http_host,
+        "port": config.http_port,
+        # Okta Agent Gateway opens a new session per tool call; the SDK's
+        # recommended production setting for that is stateless + JSON.
+        "stateless_http": True,
+        "json_response": True,
+        "token_verifier": OktaJWTVerifier(config.auth),
+        "auth": AuthSettings(
+            issuer_url=AnyHttpUrl(config.auth.issuer),
+            resource_server_url=AnyHttpUrl(config.public_url),
+            required_scopes=list(config.auth.required_scopes),
+            # Okta custom authorization servers issue their own `aud`, which
+            # OktaJWTVerifier checks exactly, instead of the RFC 8707 resource URL.
+            validate_token_resource=False,
+        ),
+        # Binding to 0.0.0.0 disables the SDK's automatic DNS-rebinding
+        # protection, so turn it on explicitly: only the public host is a valid
+        # Host header, and no browser Origin is allowed (server-to-server only).
+        "transport_security": TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=list(config.allowed_hosts),
+            allowed_origins=[],
+        ),
+    }
+
+
+mcp = FastMCP("Okta IDaaS MCP Server", lifespan=okta_authorisation_flow, **_fastmcp_kwargs(RUNTIME_CONFIG))
+
+
+if RUNTIME_CONFIG.is_remote:
+
+    @mcp.custom_route("/healthz", methods=["GET"])
+    async def healthz(_request: Request) -> JSONResponse:  # noqa: RUF029 - Starlette routes must be async
+        """Unauthenticated liveness/readiness probe. Returns no org or tool data."""
+        return JSONResponse({"status": "ok"})
 
 
 # ---------------------------------------------------------------------------
@@ -57,6 +160,7 @@ mcp = FastMCP("Okta IDaaS MCP Server", lifespan=okta_authorisation_flow)
 # ---------------------------------------------------------------------------
 
 @mcp.tool()
+@audited
 @json_response
 async def get_scope_status() -> dict:
     """Report which Okta MCP tools are active and which are disabled due to missing OAuth scopes.
@@ -78,6 +182,20 @@ async def get_scope_status() -> dict:
     """
     disabled = get_disabled_tools()
     configured = sorted(get_startup_scopes())
+
+    if RUNTIME_CONFIG.read_only:
+        # Never advise adding write scopes in a read-only deployment (ADR 0001 §4).
+        disabled = {tool: scope for tool, scope in disabled.items() if scope.endswith(".read")}
+        if not disabled:
+            return {
+                "configured_scopes": configured,
+                "disabled_tools": {},
+                "read_only": True,
+                "instructions": (
+                    "This server is read-only by policy. Write operations are unavailable and "
+                    "cannot be enabled by adding scopes."
+                ),
+            }
 
     if not disabled:
         return {
@@ -153,4 +271,40 @@ def main():
     from okta_mcp_server.tools.users import users  # noqa: F401
     from okta_mcp_server.utils import scope_stubs  # noqa: F401
 
-    mcp.run()
+    if not RUNTIME_CONFIG.is_remote:
+        mcp.run()
+        return
+
+    _start_remote()
+
+
+def _start_remote() -> None:
+    """Authenticate, prune and verify ONCE, then serve Streamable HTTP (ADR 0001 §6)."""
+    global _APP_CONTEXT
+    assert RUNTIME_CONFIG.auth is not None
+    try:
+        manager = ServiceAuthManager()
+        _check_scopes_read_only(manager.scopes)
+    except ConfigError as exc:
+        logger.error(f"Refusing to start: {exc}")
+        sys.exit(1)
+
+    if RUNTIME_CONFIG.auth.allowed_client_ids is None:
+        logger.warning(
+            "OKTA_MCP_AUTH_ALLOWED_CLIENT_IDS is not set: any client holding a valid token for this "
+            "audience is accepted. Set it to the Agent Gateway's client id once confirmed."
+        )
+
+    prune_tools_by_scope(mcp, manager)
+    try:
+        asyncio.run(_apply_read_only(mcp))
+    except Exception as exc:
+        logger.error(f"Refusing to start: {exc}")
+        sys.exit(1)
+
+    _APP_CONTEXT = OktaAppContext(okta_auth_manager=manager)
+    logger.info(
+        f"Serving Streamable HTTP on {RUNTIME_CONFIG.http_host}:{RUNTIME_CONFIG.http_port} "
+        f"(public URL {RUNTIME_CONFIG.public_url}, read-only)"
+    )
+    mcp.run(transport="streamable-http")

@@ -1,6 +1,30 @@
 # Changelog
 All notable changes to this project will be documented in this file.
 
+## Unreleased (fork)
+
+### Added
+- **Remote, read-only Streamable HTTP mode** for use behind Okta Agent Gateway (`OKTA_MCP_TRANSPORT=streamable-http`). The design is in `docs/adr/0001-remote-read-only-transport.md` and the requirements are in `SPEC.md`. Stdio stays the default, and upstream behaviour is unchanged when no new variable is set.
+  - **Inbound auth**: Okta JWTs are validated through the MCP SDK's `TokenVerifier` hook (`utils/auth/token_verifier.py`). The RS256 signature is checked against the JWKS, along with `iss`/`aud`/`exp`/`nbf`, the required `scp`, and an optional `cid` allowlist. A missing or invalid token gets `401` with RFC 9728 metadata.
+  - **Fail-closed config** (`utils/runtime_config.py`): every security-relevant value is required, and `http://` URLs, embedded credentials and unrecognised booleans are refused.
+  - **Mandatory read-only allowlist**: startup refuses non-`.read` Okta scopes. Tools outside the allowlist are removed, including unregistered ones. The public `list_tools()` result is re-checked so a change to FastMCP's private `_tool_manager` aborts startup instead of failing open. `@require_scopes` also refuses write scopes at call time. Stdio can opt in with `OKTA_MCP_READ_ONLY=true`.
+  - **Service credential** (`utils/auth/service_auth.py`) uses the Okta SDK's `PrivateKey` mode with the key read from `OKTA_PRIVATE_KEY_FILE`. One cached client per process. No keyring or device flow.
+  - **Audit log** (`utils/audit.py`): one `audit=True` record per tool call with token `sub`/`cid`/`uid`, tool, outcome and duration. Only argument names are logged, never values.
+  - DNS-rebinding protection pinned to the public host; browser `Origin`s are rejected; unauthenticated `GET /healthz`.
+- Registry-completeness test: every registered tool must have a declared scope.
+- `SECURITY.md` threat model.
+
+### Fixed
+- In stateless HTTP mode the MCP SDK enters the lifespan **on every request**. Authentication and pruning now run once per process and the lifespan reuses the context.
+- **`export_users_csv` was missing from `TOOL_SCOPE_REGISTRY` and had no `@require_scopes`**, so it was never scope-pruned or audited. It is now registered (`okta.users.read`) and guarded, and it is excluded from read-only mode because it writes a file at a caller-chosen path. The arbitrary-path write itself is still open (see `SECURITY.md`).
+- `OKTA_ORG_URL` with `http://`, a path or credentials is now refused. Previously `http://x` became `https://http://x`.
+- The four OAuth `requests.post` calls in `auth_manager.py` now have timeouts.
+- `okta_mcp_server.main()` no longer raises `ValueError` on shutdown. It used to pass `None` to `asyncio.run`.
+- Docs: `okta.X.manage` does **not** enable `okta.X.read` tools (matching is exact). The README and the registry docstring said otherwise.
+
+### Dependencies
+- `pyjwt[crypto]>=2.15.1` is now a declared dependency, since it is imported directly. The lock resolves the same 79 packages with no version changes.
+
 ## v1.1.8
 
 ### Fixed

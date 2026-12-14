@@ -20,8 +20,14 @@ import keyring.backend
 import requests
 from loguru import logger
 
+from okta_mcp_server.utils.auth.service_auth import validate_org_url
+from okta_mcp_server.utils.runtime_config import ConfigError
+
 SERVICE_NAME = "OktaAuthManager"
 _TOKEN_EXPIRY_SAFETY_MARGIN_SECONDS = 60
+#: (connect, read) timeout for calls to Okta's OAuth endpoints. Without it a
+#: stalled network blocks startup forever.
+_HTTP_TIMEOUT_SECONDS = (10, 30)
 
 @dataclass
 class OktaAuthManager:
@@ -62,9 +68,14 @@ class OktaAuthManager:
             logger.error("OKTA_ORG_URL and OKTA_CLIENT_ID must be set in environment variables")
             sys.exit(1)
 
-        if not self.org_url.startswith("https://"):
-            self.org_url = "https://" + self.org_url
-            logger.debug(f"Added https:// prefix to org_url: {self.org_url}")
+        # Tokens and client assertions are sent to this host, so reject
+        # http://, paths, credentials and query strings (bare hostnames still
+        # get an https:// prefix, as before).
+        try:
+            self.org_url = validate_org_url(self.org_url)
+        except ConfigError as exc:
+            logger.error(str(exc))
+            sys.exit(1)
 
         logger.info(f"OktaAuthManager initialized with org_url: {self.org_url}, client_id: {self.client_id}")
         logger.debug(f"Configured scopes: {self.scopes}")
@@ -127,7 +138,7 @@ class OktaAuthManager:
             logger.debug(f"Requesting token from: {token_url}")
             logger.debug(f"Scopes: {self.scopes}")
 
-            response = requests.post(token_url, headers=headers, data=data)
+            response = requests.post(token_url, headers=headers, data=data, timeout=_HTTP_TIMEOUT_SECONDS)
             logger.debug(f"Response status code: {response.status_code}")
 
             if response.status_code == 200:
@@ -167,7 +178,7 @@ class OktaAuthManager:
         logger.debug(f"Request data: client_id={self.client_id}, scope={self.scopes}")
 
         try:
-            response = requests.post(auth_url, headers=headers, data=data)
+            response = requests.post(auth_url, headers=headers, data=data, timeout=_HTTP_TIMEOUT_SECONDS)
             logger.debug(f"Response status code: {response.status_code}")
 
             response.raise_for_status()
@@ -202,7 +213,7 @@ class OktaAuthManager:
             logger.debug(f"Polling attempt #{poll_count}")
 
             try:
-                response = requests.post(token_url, headers=headers, data=data)
+                response = requests.post(token_url, headers=headers, data=data, timeout=_HTTP_TIMEOUT_SECONDS)
                 resp_json = response.json()
                 logger.debug(f"Poll response status: {response.status_code}")
 
@@ -257,7 +268,7 @@ class OktaAuthManager:
         logger.debug(f"Refresh token request URL: {token_url}")
 
         try:
-            response = requests.post(token_url, headers=headers, data=data)
+            response = requests.post(token_url, headers=headers, data=data, timeout=_HTTP_TIMEOUT_SECONDS)
             logger.debug(f"Refresh response status: {response.status_code}")
 
             if response.status_code == 200:

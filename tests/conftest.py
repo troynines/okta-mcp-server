@@ -25,6 +25,26 @@ from okta_mcp_server.utils.elicitation import (
 
 
 # ---------------------------------------------------------------------------
+# Process-wide state isolation
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def _reset_process_state(monkeypatch):
+    """Reset the once-per-process caches so tests cannot leak state into each other.
+
+    - ``server._APP_CONTEXT``: the lifespan caches the auth context (ADR 0001 §6).
+    - ``get_runtime_config``: cached env-derived transport/read-only config.
+    """
+    from okta_mcp_server import server
+    from okta_mcp_server.utils.runtime_config import get_runtime_config
+
+    monkeypatch.setattr(server, "_APP_CONTEXT", None)
+    get_runtime_config.cache_clear()
+    yield
+    get_runtime_config.cache_clear()
+
+
+# ---------------------------------------------------------------------------
 # Fake Okta auth / lifespan context
 # ---------------------------------------------------------------------------
 

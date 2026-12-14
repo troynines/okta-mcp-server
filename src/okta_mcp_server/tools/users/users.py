@@ -499,6 +499,7 @@ async def delete_deactivated_user(user_id: str, ctx: Context = None) -> list:
 
 
 @mcp.tool()
+@require_scopes("okta.users.read")
 @json_response
 async def export_users_csv(
     ctx: Context,

@@ -8,6 +8,10 @@ Okta Open Source MCP Server: a Python 3.13 **stdio-only** MCP server (`mcp.serve
 
 This checkout is a **fork**: `origin` = `troynines/okta-mcp-server`, `upstream` = `okta/okta-mcp-server`. Default branch is `main` (CONTRIBUTING.md still says `master`, which is stale).
 
+## Spec and decisions
+
+`SPEC.md` (normative, RFC 2119) and `docs/adr/` cover this fork's remote read-only mode. Read them before changing transport, auth, read-only or audit behaviour. Tests cite spec sections in their docstrings (`SPEC §n`).
+
 ## Commands
 
 ```bash
@@ -35,11 +39,18 @@ CircleCI (`.circleci/config.yml`) runs `uv run pytest tests/ -v` plus Snyk and R
 2. `utils/scope_stubs` is imported **last**. At import time it registers one `<resource>_<access>_scope_info` stub tool for each scope missing from `OKTA_SCOPES`, so the LLM can find out that a capability exists and how to enable it.
 3. `mcp.run()` → lifespan `okta_authorisation_flow`: `OktaAuthManager` reuses a valid cached keyring token or re-authenticates. Then `prune_tools_by_scope()` **removes tools whose required scope isn't in `OKTA_SCOPES`** from FastMCP's registry. This uses the private `server._tool_manager` because FastMCP has no public removal API, so re-check it on `mcp` upgrades.
 
+### Remote read-only mode (fork, `OKTA_MCP_TRANSPORT=streamable-http`)
+- `utils/runtime_config.py` reads and validates every mode variable. It is cached by `get_runtime_config()`, so tests call `.cache_clear()`, which the autouse fixture in `tests/conftest.py` already does. `server.py` reads it **at import**, because `FastMCP` validates `auth`/`token_verifier` in `__init__`.
+- In stateless HTTP the SDK enters the lifespan **per request**. `_start_remote()` in `server.py` builds `_APP_CONTEXT` once (`ServiceAuthManager`, pruning, `enforce_read_only` + `verify_read_only`), and the lifespan only yields it.
+- Read-only is an **allowlist** (`scope_guard.read_only_allowlist`): `.read` registry tools, `.read` stubs and `get_scope_status`, minus `LOCAL_SIDE_EFFECT_TOOLS`. A new read tool that writes files or has other host side effects must be added to that set.
+- `@require_scopes` also writes the per-call audit line (`utils/audit.py`). Tools without it use `@audited`.
+- Remote tests live in `tests/remote/`. `test_http_transport.py` drives the real SDK middleware in-process with `starlette.testclient`.
+
 ### Scope model: two layers, one registry
 - `utils/scope_registry.py` → `TOOL_SCOPE_REGISTRY` maps every tool name (= Python function name) to its minimum scope (`okta.<resource>.read|manage`). It is the single source of truth for startup pruning and for the stubs.
 - `@require_scopes(...)` on each tool is the runtime second layer. It checks `manager.scopes` before the call and converts SDK `ForbiddenException`/`UnauthorizedException` into the canonical scope error.
-- **Nothing enforces that a new tool is in the registry.** A tool that is missing from it is never pruned and gets no stub, so it's always exposed. When adding or renaming a tool, update `TOOL_SCOPE_REGISTRY`, the decorator scope, **and** the README "Scope → Tool mapping" table together.
-- **Scope matching is exact-string.** Nothing expands `okta.X.manage` to cover `okta.X.read`, so `OKTA_SCOPES="okta.users.manage"` alone prunes `list_users`/`get_user`. Configure both `.read` and `.manage`. The README note and the `scope_registry.py` docstring both claim manage implies read, and both are wrong.
+- `tests/remote/test_registry_completeness.py` fails if a registered tool is missing from the registry (or the registry names a tool that no longer exists). When adding or renaming a tool, update `TOOL_SCOPE_REGISTRY`, the decorator scope, **and** the README "Scope → Tool mapping" table together.
+- **Scope matching is exact-string.** Nothing expands `okta.X.manage` to cover `okta.X.read`, so `OKTA_SCOPES="okta.users.manage"` alone prunes `list_users`/`get_user`. Configure both `.read` and `.manage`. The README and the registry docstring now say so too.
 - `get_scope_status` (in `server.py`) and the dynamically registered scope-info stubs need no scope and are not in the registry.
 
 ### Tool anatomy (decorator order matters)

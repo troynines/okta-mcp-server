@@ -32,6 +32,7 @@ import os
 import re
 from typing import Any
 
+from okta_mcp_server.utils.runtime_config import is_read_only
 from okta_mcp_server.utils.scope_registry import TOOL_SCOPE_REGISTRY
 from okta_mcp_server.utils.serialization import json_response
 
@@ -98,6 +99,7 @@ def _register_stubs() -> None:
 
     okta_scopes_env = os.environ.get("OKTA_SCOPES", "")
     configured: set[str] = set(okta_scopes_env.split()) if okta_scopes_env else set()
+    read_only = is_read_only()
 
     # Group tool names by the scope they require
     by_scope: dict[str, list[str]] = {}
@@ -108,6 +110,10 @@ def _register_stubs() -> None:
     for scope in sorted(by_scope.keys()):
         if scope in configured:
             continue  # real tools for this scope are active — no stub needed
+        if read_only and not scope.endswith(".read"):
+            # Read-only policy (ADR 0001 §4): never advertise write scopes or
+            # nudge the user/LLM toward granting more privilege.
+            continue
 
         tools = by_scope[scope]
         stub_name = _scope_to_stub_name(scope)

@@ -33,6 +33,9 @@ dependencies = [
     "keyring>=25.6.0",
     "keyrings.alt>=5.0.0",
     "flatdict>=4.1.0",
+    # Directly imported: inbound token verification (utils/auth/token_verifier.py)
+    # and the device-flow expiry check. [crypto] provides RS256 via cryptography.
+    "pyjwt[crypto]>=2.15.1",
 ]
 
 [tool.uv]
