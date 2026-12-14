@@ -26,11 +26,12 @@ uv run pytest tests/test_policies.py                       # one file
 uv run pytest tests/test_policies.py::TestClass::test_name # one test
 uv run pytest -k "device_assurance"                        # by keyword
 
-uv run ruff check <changed files>         # lint (CI: ruff-check.yml runs `ruff check .` + `ruff format --check .`)
+uv run ruff check <changed files>         # lint
+BASE_SHA=$(git rev-parse origin/main) uv run python scripts/ruff_ratchet.py   # what CI's ruff-check runs: blocks only NEW findings
 uv run ruff format <changed files>
 ```
 
-**Ruff is not clean repo-wide** (hundreds of pre-existing findings, ~43 files unformatted). Run ruff only on files you touch. Never run `ruff format .` or `ruff check --fix .` across the repo, because it buries the real change in an unrelated diff. Config: `.ruff.toml`, line length 119, rules F/E/I/RUF.
+**Ruff is not clean repo-wide** (hundreds of pre-existing findings, ~43 files unformatted), so CI uses a **ratchet**: `ruff-check.yml` runs `scripts/ruff_ratchet.py`, which checks only the Python files a PR changes and fails when a file gains findings of any rule versus the base branch, or when a new or previously formatted file is unformatted. The Okta license header is exempt from E501. Inherited debt doesn't block, but anything you add does, so fix it instead of arguing it's "pre-existing". Never run `ruff format .` or `ruff check --fix .` across the repo, because it buries the real change in an unrelated diff. This workflow file is fork-only; keep it on upstream syncs. Config: `.ruff.toml`, line length 119, rules F/E/I/RUF.
 
 CircleCI (`.circleci/config.yml`) runs `uv run pytest tests/ -v` plus Snyk and ReversingLabs scans; that is upstream's CI and does not run for this fork. The `.bacon*` files are Okta-internal CI and are not usable locally. The fork's CI is GitHub Actions: `tests.yml` (pytest) and `container-scan.yml` (image build, UID/exit-code checks, and Trivy, which blocks fixable HIGH/CRITICAL CVEs). Actions are pinned by commit SHA; resolve a new SHA with `git ls-remote` and peel annotated tags (`^{}`).
 

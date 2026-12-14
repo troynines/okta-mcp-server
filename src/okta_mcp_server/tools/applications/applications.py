@@ -15,6 +15,7 @@ from loguru import logger
 from mcp.server.fastmcp import Context
 
 from okta_mcp_server.server import mcp
+from okta_mcp_server.utils.runtime_config import max_fetch_pages
 
 # Mapping of signOnMode -> Okta SDK model class for proper serialization
 _SIGN_ON_MODE_MODEL_MAP: Dict[str, Any] = {
@@ -47,7 +48,6 @@ from okta_mcp_server.utils.client import get_okta_client
 from okta_mcp_server.utils.elicitation import DeactivateConfirmation, DeleteConfirmation, elicit_or_fallback
 from okta_mcp_server.utils.messages import DEACTIVATE_APPLICATION, DELETE_APPLICATION
 from okta_mcp_server.utils.pagination import build_query_params, create_paginated_response, extract_after_cursor, paginate_all_results
-from okta_mcp_server.utils.runtime_config import max_fetch_pages
 from okta_mcp_server.utils.scope_guard import require_scopes
 from okta_mcp_server.utils.serialization import json_response, none_body_error
 from okta_mcp_server.utils.validation import validate_ids

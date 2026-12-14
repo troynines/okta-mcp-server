@@ -1,32 +1,52 @@
+# Lint "ratchet" for the fork: a PR fails only on ruff problems it ADDS.
+#
+# Upstream's version ran `ruff check .` and `ruff format --check .` over the
+# whole repo, which has always failed (hundreds of inherited findings), so the
+# check was permanently red and carried no signal. scripts/ruff_ratchet.py
+# compares each changed Python file with its version on the base branch; see
+# that script for the rules. Fork-only: keep this version on upstream syncs.
 name: Ruff Code Quality Check
 
 on:
   pull_request:
-    branches: [ main ]
+    branches: [main]
     types: [opened, synchronize, reopened]
+
+# Least privilege for the workflow token: read the repo, nothing else.
+# Upstream gated this job behind an approval environment; that isn't needed
+# here because `pull_request` runs get a read-only token and no secrets.
+permissions:
+  contents: read
+
+concurrency:
+  group: ruff-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   ruff-check:
     runs-on: ubuntu-latest
-    environment: ruff-check  # This requires approval before running
-    
+    timeout-minutes: 10
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-      
-    - name: Install uv
-      uses: astral-sh/setup-uv@v4
-      with:
-        version: "latest"
-        
-    - name: Set up Python
-      run: uv python install 3.13
-        
-    - name: Install dependencies
-      run: uv sync
-        
-    - name: Run Ruff linting
-      run: uv run ruff check . --output-format=github
-        
-    - name: Run Ruff formatting check
-      run: uv run ruff format --check .
+      # Actions are pinned to full commit SHAs (tags can be moved); the
+      # comment records the release each SHA corresponds to.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Full history, so the script can find the merge base with main.
+          fetch-depth: 0
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.13"
+          enable-cache: true
+
+      # The lockfile pins ruff, so CI and local runs use the same version.
+      - name: Install locked dependencies
+        run: uv sync --frozen
+
+      # The base SHA is passed through an environment variable, never pasted
+      # into the shell command, so PR-controlled data can't inject commands.
+      - name: Ruff ratchet (changed files only)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: uv run python scripts/ruff_ratchet.py
