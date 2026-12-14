@@ -5,10 +5,12 @@ Rationale lives in [docs/adr/0001-remote-read-only-transport.md](docs/adr/0001-r
 section numbers here match that ADR's Decision list. Behaviour inherited unchanged from upstream
 (stdio mode, tool semantics) is out of scope for this document.
 
-## §1 Modes
-- 1.1 The server MUST default to the upstream `stdio` transport when `OKTA_MCP_TRANSPORT` is unset.
-- 1.2 `OKTA_MCP_TRANSPORT=streamable-http` MUST select remote mode; any other value MUST abort startup.
-- Tests: `tests/remote/test_runtime_config.py::TestStdioDefaults`, full upstream suite unchanged.
+## §1 Transport (remote-only, ADR 0002)
+- 1.1 `OKTA_MCP_TRANSPORT` MUST be `streamable-http`. If it is unset or `stdio`, the server MUST exit with code 1 before serving.
+- 1.2 Any value other than `stdio` or `streamable-http` MUST be a configuration error.
+- 1.3 The lifespan MUST refuse to serve (raise) unless `main()` built the remote context. This covers entry points that bypass `main()`, such as `mcp run` / `mcp dev`. It MUST NOT fall back to the device flow or the OS keyring.
+- 1.4 Stdio-only code MAY remain in the tree, unreachable, for upstream compatibility.
+- Tests: `tests/test_server_lifespan.py`, `tests/remote/test_runtime_config.py::TestTransportParsing`.
 
 ## §2 Configuration fails closed
 - 2.1 In remote mode, bind host, port, public URL, issuer, audience and required scopes MUST be set explicitly; the server MUST NOT invent defaults for them.
@@ -29,7 +31,7 @@ section numbers here match that ADR's Decision list. Behaviour inherited unchang
 ## §4 Read-only
 - 4.1 Remote mode MUST be read-only; `OKTA_MCP_READ_ONLY=false` MUST be refused.
 - 4.2 A read-only server MUST refuse to start if `OKTA_SCOPES` contains any `okta.*` scope not ending in `.read`.
-- 4.3 Tool exposure MUST be an allowlist: registry tools with a `.read` scope, `.read` scope stubs (stdio only), and `get_scope_status`, minus tools with local side effects. All other tools MUST be removed, including unregistered ones.
+- 4.3 Tool exposure MUST be an allowlist: registry tools with a `.read` scope and `get_scope_status`, minus tools with local side effects. (`.read` scope stubs are allowlisted but never registered remotely, see 4.6.) All other tools MUST be removed, including unregistered ones.
 - 4.4 After pruning, the server MUST verify the public `list_tools()` result against the allowlist and MUST abort startup on any mismatch.
 - 4.5 At call time, a tool requiring a non-`.read` scope MUST be refused without running its body.
 - 4.6 Read-only servers MUST NOT advertise write scopes (no `.manage` stubs, no "add a scope" advice for writes). Remote mode MUST NOT register scope stubs at all, because remote callers cannot change the server's scopes.
@@ -44,7 +46,7 @@ section numbers here match that ADR's Decision list. Behaviour inherited unchang
 - Tests: `test_service_auth.py`.
 
 ## §6 One-time initialisation
-- 6.1 Authentication, pruning and read-only verification MUST run once per process, before the transport starts. The lifespan MUST NOT re-authenticate per request.
+- 6.1 Authentication, pruning and read-only verification MUST run once per process, before the transport starts. The lifespan MUST NOT authenticate at all; it only yields the pre-built context (§1.3).
 - Tests: `test_http_transport.py::test_valid_token_calls_tool_and_context_is_built_once`, `tests/test_server_lifespan.py`.
 
 ## §7 Audit

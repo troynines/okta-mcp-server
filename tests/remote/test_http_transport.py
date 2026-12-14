@@ -60,11 +60,6 @@ def app(monkeypatch):
     manager = _CountingManager()
     monkeypatch.setattr(server_module, "_APP_CONTEXT", OktaAppContext(okta_auth_manager=manager))
 
-    def _fail_if_constructed(*_a, **_k):
-        raise AssertionError("lifespan must not re-authenticate per request")
-
-    monkeypatch.setattr(server_module, "OktaAuthManager", _fail_if_constructed)
-
     with TestClient(mcp.streamable_http_app(), base_url=f"https://{HOST}") as client:
         yield client, manager, seen_managers
 

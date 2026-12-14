@@ -15,11 +15,14 @@ from okta_mcp_server.utils.runtime_config import ConfigError, is_read_only, load
 from tests.remote.helpers import AUDIENCE, ISSUER, PUBLIC_URL, remote_env
 
 
-class TestStdioDefaults:
-    def test_empty_env_is_stdio_and_writable(self):
+class TestTransportParsing:
+    """Unset/stdio still PARSE (so tests and tooling can import the server), but
+    are not remote; server.main() and the lifespan refuse them (SPEC §1)."""
+
+    def test_empty_env_is_not_remote(self):
         cfg = load_runtime_config({})
         assert cfg.transport == "stdio"
-        assert cfg.read_only is False
+        assert cfg.is_remote is False
         assert cfg.auth is None
 
     @pytest.mark.parametrize("value", ["true", "1", "YES", "on"])

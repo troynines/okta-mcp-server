@@ -19,7 +19,6 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from okta_mcp_server.utils.audit import audited
-from okta_mcp_server.utils.auth.auth_manager import OktaAuthManager
 from okta_mcp_server.utils.auth.service_auth import ServiceAuthManager
 from okta_mcp_server.utils.runtime_config import ConfigError, RuntimeConfig, get_runtime_config
 from okta_mcp_server.utils.scope_guard import (
@@ -45,7 +44,17 @@ except ConfigError as _exc:
 
 @dataclass
 class OktaAppContext:
-    okta_auth_manager: OktaAuthManager | ServiceAuthManager
+    okta_auth_manager: ServiceAuthManager
+
+
+class TransportDisabledError(RuntimeError):
+    """Raised when anything other than the remote transport tries to serve (ADR 0002)."""
+
+
+_STDIO_DISABLED = (
+    "The stdio transport is disabled in this deployment (ADR 0002). "
+    "Set OKTA_MCP_TRANSPORT=streamable-http and the remote-mode variables (see README)."
+)
 
 
 #: Built exactly once per process. In stateless Streamable HTTP the SDK enters
@@ -67,41 +76,18 @@ async def _apply_read_only(server: FastMCP) -> None:
 
 
 @asynccontextmanager
-async def okta_authorisation_flow(server: FastMCP) -> AsyncIterator[OktaAppContext]:
+async def okta_authorisation_flow(server: FastMCP) -> AsyncIterator[OktaAppContext]:  # noqa: RUF029 - SDK lifespan contract
+    """Yield the remote context that ``_start_remote()`` built once, at startup.
+
+    Every transport enters this lifespan: per request in stateless HTTP, and
+    once for stdio, including when ``mcp run`` / ``mcp dev`` import this module
+    and start stdio without calling ``main()``. Stdio is disabled (ADR 0002),
+    so if the remote context does not exist this refuses to serve. It never
+    falls back to the device flow or the OS keyring.
     """
-    Manages the application lifecycle. In remote mode the context was built in
-    main() and is simply yielded. In stdio mode it initializes the OktaManager on
-    first entry, re-using a cached token from the OS keyring when one is still
-    valid, and caches the result.
-    """
-    global _APP_CONTEXT
-    if _APP_CONTEXT is not None:
-        yield _APP_CONTEXT
-        return
-
-    logger.info("Starting Okta authorization flow")
-    manager = OktaAuthManager()
-
-    if RUNTIME_CONFIG.read_only:
-        try:
-            _check_scopes_read_only(manager.scopes)
-        except ConfigError as exc:
-            logger.error(str(exc))
-            sys.exit(1)
-
-    if manager.is_cached_token_valid():
-        logger.info("Re-using cached Okta token from keyring; skipping interactive auth")
-    else:
-        if not await manager.is_valid_token():
-            logger.error("Authentication failed: no token available after refresh and re-auth")
-            sys.exit(1)
-        logger.info("Okta authentication completed (refresh or new auth)")
-
-    prune_tools_by_scope(server, manager)
-    if RUNTIME_CONFIG.read_only:
-        await _apply_read_only(server)
-
-    _APP_CONTEXT = OktaAppContext(okta_auth_manager=manager)
+    if _APP_CONTEXT is None:
+        logger.error(_STDIO_DISABLED)
+        raise TransportDisabledError(_STDIO_DISABLED)
     yield _APP_CONTEXT
 
 
@@ -255,6 +241,12 @@ def main():
     )
 
     logger.info("Starting Okta Open Source MCP Server")
+
+    # ADR 0002: remote Streamable HTTP is the only permitted transport.
+    if not RUNTIME_CONFIG.is_remote:
+        logger.error(_STDIO_DISABLED)
+        sys.exit(1)
+
     from okta_mcp_server.tools.applications import applications  # noqa: F401
     from okta_mcp_server.tools.customization.brands import brands  # noqa: F401
     from okta_mcp_server.tools.customization.custom_domains import custom_domains  # noqa: F401
@@ -270,10 +262,6 @@ def main():
     from okta_mcp_server.tools.user_resources import user_resources  # noqa: F401
     from okta_mcp_server.tools.users import users  # noqa: F401
     from okta_mcp_server.utils import scope_stubs  # noqa: F401
-
-    if not RUNTIME_CONFIG.is_remote:
-        mcp.run()
-        return
 
     _start_remote()
 

@@ -1,6 +1,6 @@
 # ADR 0001: Remote, read-only Streamable HTTP mode behind Okta Agent Gateway
 
-- **Status:** Accepted
+- **Status:** Accepted. Decision 1 superseded by [ADR 0002](0002-disable-stdio-transport.md)
 - **Date:** 2026-12-13
 
 ## Context

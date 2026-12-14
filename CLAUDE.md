@@ -4,7 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Okta Open Source MCP Server: a Python 3.13 **stdio-only** MCP server (`mcp.server.fastmcp.FastMCP`) that exposes Okta Management API operations as MCP tools, built on the official `okta` Python SDK (pinned `okta==3.4.6`). Managed with `uv`.
+Okta Open Source MCP Server: a Python 3.13 MCP server (`mcp.server.fastmcp.FastMCP`) that exposes Okta Management API operations as MCP tools, built on the official `okta` Python SDK (pinned `okta==3.4.6`). Managed with `uv`.
+
+**This fork is remote-only and read-only** (ADR 0001, ADR 0002). It serves Streamable HTTP behind Okta Agent Gateway. **Stdio is disabled**: `main()` exits unless `OKTA_MCP_TRANSPORT=streamable-http`, and the lifespan refuses to serve without the remote context, which blocks `mcp run`/`mcp dev`. Upstream stdio code (device flow, keyring, write tools, elicitation fallbacks, scope stubs) is kept but **unreachable**; keep it merge-compatible with upstream, and don't re-wire it without a superseding ADR.
 
 This checkout is a **fork**: `origin` = `troynines/okta-mcp-server`, `upstream` = `okta/okta-mcp-server`. Default branch is `main` (CONTRIBUTING.md still says `master`, which is stale).
 
@@ -16,8 +18,8 @@ This checkout is a **fork**: `origin` = `troynines/okta-mcp-server`, `upstream` 
 
 ```bash
 uv sync                                   # install deps (incl. dev group: pytest, pytest-asyncio, ruff)
-uv run okta-mcp-server                    # run the server (needs OKTA_ORG_URL, OKTA_CLIENT_ID, OKTA_SCOPES)
-OKTA_LOG_LEVEL=DEBUG uv run okta-mcp-server
+uv run okta-mcp-server                    # remote only: needs OKTA_MCP_TRANSPORT=streamable-http + every var in README "Remote Read-Only Mode"
+                                          # (unset/stdio transport -> exit 1 by design)
 
 uv run pytest                             # full suite (~650 tests, ~1 min); no Okta org needed, all mocked
 uv run pytest tests/test_policies.py                       # one file
@@ -36,12 +38,12 @@ CircleCI (`.circleci/config.yml`) runs `uv run pytest tests/ -v` plus Snyk and R
 
 ### Startup sequence (`server.py`)
 1. `main()` configures loguru (JSON to stderr, plus `OKTA_LOG_FILE` if set). It then **imports every tool module explicitly**. Importing a module is what registers its tools, because each module does `from okta_mcp_server.server import mcp` and decorates functions with `@mcp.tool()`. A new tool module must be added to this import list, or its tools never exist.
-2. `utils/scope_stubs` is imported **last**. At import time it registers one `<resource>_<access>_scope_info` stub tool for each scope missing from `OKTA_SCOPES`, so the LLM can find out that a capability exists and how to enable it.
-3. `mcp.run()` → lifespan `okta_authorisation_flow`: `OktaAuthManager` reuses a valid cached keyring token or re-authenticates. Then `prune_tools_by_scope()` **removes tools whose required scope isn't in `OKTA_SCOPES`** from FastMCP's registry. This uses the private `server._tool_manager` because FastMCP has no public removal API, so re-check it on `mcp` upgrades.
+2. `utils/scope_stubs` is imported **last**. Upstream, it registers a `<resource>_<access>_scope_info` stub tool per missing scope; in remote mode it registers none.
+3. `_start_remote()` builds `ServiceAuthManager`, then `prune_tools_by_scope()` **removes tools whose required scope isn't in `OKTA_SCOPES`**, then `enforce_read_only` and `verify_read_only` run. Removal uses the private `server._tool_manager` because FastMCP has no public removal API; `verify_read_only` re-checks through the public `list_tools()`. After that, `mcp.run(transport="streamable-http")` starts, and the lifespan only yields the pre-built context.
 
-### Remote read-only mode (fork, `OKTA_MCP_TRANSPORT=streamable-http`)
+### Remote read-only mode (fork; the only permitted mode)
 - `utils/runtime_config.py` reads and validates every mode variable. It is cached by `get_runtime_config()`, so tests call `.cache_clear()`, which the autouse fixture in `tests/conftest.py` already does. `server.py` reads it **at import**, because `FastMCP` validates `auth`/`token_verifier` in `__init__`.
-- In stateless HTTP the SDK enters the lifespan **per request**. `_start_remote()` in `server.py` builds `_APP_CONTEXT` once (`ServiceAuthManager`, pruning, `enforce_read_only` + `verify_read_only`), and the lifespan only yields it.
+- In stateless HTTP the SDK enters the lifespan **per request**. `_start_remote()` in `server.py` builds `_APP_CONTEXT` once (`ServiceAuthManager`, pruning, `enforce_read_only` + `verify_read_only`). The lifespan only yields it, and raises `TransportDisabledError` if it is missing.
 - Read-only is an **allowlist** (`scope_guard.read_only_allowlist`): `.read` registry tools, `.read` stubs and `get_scope_status`, minus `LOCAL_SIDE_EFFECT_TOOLS`. A new read tool that writes files or has other host side effects must be added to that set.
 - `@require_scopes` also writes the per-call audit line (`utils/audit.py`). Tools without it use `@audited`.
 - Remote tests live in `tests/remote/`. `test_http_transport.py` drives the real SDK middleware in-process with `starlette.testclient`.
@@ -77,11 +79,10 @@ Deletes and deactivations call `elicit_or_fallback()` (`utils/elicitation.py`) w
 ### Okta SDK quirks and patches
 The pinned SDK's generated Pydantic types sometimes contradict the real API payloads. The SDK's `response_deserialize()` then **raises** the `ValidationError` instead of returning it in `err`, so `if err:` branches never run. The established fix is to widen the offending field at import time and rebuild the model schema. Examples: `LogSecurityContext.user_behaviors` in `tools/system_logs/system_logs.py`, `DevicePostureChecks.include` in `tools/device_assurance/device_assurance.py`. Follow the same pattern. Also watch for full-`PUT` replace endpoints that would silently drop fields the input model can't express (see the v1.1.8 CHANGELOG entry on `replace_device_assurance_policy`).
 
-### Auth (`utils/auth/auth_manager.py`)
-- If `OKTA_PRIVATE_KEY` + `OKTA_KEY_ID` are set, the server uses **Private Key JWT** (browserless, client-credentials). Otherwise it uses the **Device Authorization Grant** (opens a browser, uses a refresh token).
-- Browserless auth failure exits **without** falling back to the device flow. This is intentional for security.
-- Tokens are stored in the OS keyring (`keyring`). Docker needs `PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring`.
-- `manager.scopes` = `"openid profile email offline_access"` + `OKTA_SCOPES`. Scope checks read this env-derived string, not the token's claims.
+### Auth
+- **Live path:** `utils/auth/service_auth.py`, the Okta SDK's `PrivateKey` mode. The key comes from `OKTA_PRIVATE_KEY_FILE`, with one cached client and `requestTimeout=30`. Scope checks read `ServiceAuthManager.scopes`, which is `OKTA_SCOPES` and must contain `.read` scopes only.
+- **Inbound:** `utils/auth/token_verifier.py` validates the gateway's JWT on every request.
+- **Dormant (upstream):** `utils/auth/auth_manager.py` holds the device flow, upstream Private Key JWT and keyring code. It is unreachable here but its unit tests still run; keep it merge-compatible.
 
 ## Tests
 - `tests/conftest.py` provides `FakeOktaAuthManager`, `FakeLifespanContext`, and a `_build_ctx(...)` fake `Context` (toggle elicitation support, set `ctx.elicit` results). Tool tests patch the SDK client at the module where the tool imports it, e.g. `@patch("okta_mcp_server.tools.policies.policies.get_okta_client")`.

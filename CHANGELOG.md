@@ -3,16 +3,21 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased (fork)
 
+### Changed
+- **The stdio transport is disabled; the server is remote-only** ([ADR 0002](docs/adr/0002-disable-stdio-transport.md), supersedes ADR 0001 Decision 1). `okta-mcp-server` exits with code 1 unless `OKTA_MCP_TRANSPORT=streamable-http`. The lifespan refuses to serve without the remote context, which also blocks `mcp run`/`mcp dev`, which bypass `main()`. It never falls back to the device flow or keyring. The stdio code stays in the tree, unreachable, for upstream compatibility.
+- The Dockerfile no longer sets `PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring`.
+- The upstream stdio-lifespan tests are replaced by tests that the lifespan and entry point refuse stdio.
+
 ### Added
-- **Remote, read-only Streamable HTTP mode** for use behind Okta Agent Gateway (`OKTA_MCP_TRANSPORT=streamable-http`). The design is in `docs/adr/0001-remote-read-only-transport.md` and the requirements are in `SPEC.md`. Stdio stays the default, and upstream behaviour is unchanged when no new variable is set.
+- **Remote, read-only Streamable HTTP mode** for use behind Okta Agent Gateway (`OKTA_MCP_TRANSPORT=streamable-http`). The design is in `docs/adr/0001-remote-read-only-transport.md` and the requirements are in `SPEC.md`.
   - **Inbound auth**: Okta JWTs are validated through the MCP SDK's `TokenVerifier` hook (`utils/auth/token_verifier.py`). The RS256 signature is checked against the JWKS, along with `iss`/`aud`/`exp`/`nbf`, the required `scp`, and an optional `cid` allowlist. A missing or invalid token gets `401` with RFC 9728 metadata.
   - **Fail-closed config** (`utils/runtime_config.py`): every security-relevant value is required, and `http://` URLs, embedded credentials and unrecognised booleans are refused.
-  - **Mandatory read-only allowlist**: startup refuses non-`.read` Okta scopes. Tools outside the allowlist are removed, including unregistered ones. The public `list_tools()` result is re-checked so a change to FastMCP's private `_tool_manager` aborts startup instead of failing open. `@require_scopes` also refuses write scopes at call time. Stdio can opt in with `OKTA_MCP_READ_ONLY=true`.
+  - **Mandatory read-only allowlist**: startup refuses non-`.read` Okta scopes. Tools outside the allowlist are removed, including unregistered ones. The public `list_tools()` result is re-checked so a change to FastMCP's private `_tool_manager` aborts startup instead of failing open. `@require_scopes` also refuses write scopes at call time.
   - **Service credential** (`utils/auth/service_auth.py`) uses the Okta SDK's `PrivateKey` mode with the key read from `OKTA_PRIVATE_KEY_FILE`. One cached client per process. No keyring or device flow.
   - **Audit log** (`utils/audit.py`): one `audit=True` record per tool call with token `sub`/`cid`/`uid`, tool, outcome and duration. Only argument names are logged, never values.
   - DNS-rebinding protection pinned to the public host; browser `Origin`s are rejected; unauthenticated `GET /healthz`.
   - The Okta SDK client sets `requestTimeout` explicitly (30 s). The SDK default of 0 means **no timeout**.
-  - No scope-info stubs in remote mode: remote callers cannot change the server's scopes. In stdio mode, stubs are now audited like every other tool.
+  - No scope-info stubs in remote mode: remote callers cannot change the server's scopes. The stub code is also wrapped with `@audited`.
 - Registry-completeness test: every registered tool must have a declared scope.
 - `SECURITY.md` threat model.
 

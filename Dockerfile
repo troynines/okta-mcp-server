@@ -31,7 +31,9 @@ USER appuser
 ENV PATH="/app/.venv/bin:$PATH"
 ENV PYTHONUNBUFFERED=1
 # Use file-based keyring backend for Docker (no system keyring available)
-ENV PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring
+# ADR 0002: stdio, device flow and keyring are disabled. The remote server
+# authenticates with a mounted private key, so no keyring backend is selected
+# (the previous PlaintextKeyring wrote tokens to disk unencrypted).
 
 # Run the server using the console script entry point
 ENTRYPOINT ["okta-mcp-server"]

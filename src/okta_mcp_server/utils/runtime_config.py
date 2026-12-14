@@ -8,8 +8,10 @@
 """Runtime (transport / security-mode) configuration for the Okta MCP Server.
 
 This is the single place that reads the environment variables which decide
-*how* the server runs: local ``stdio`` (the upstream default) or remote
-``streamable-http`` behind Okta Agent Gateway (see docs/adr/0001).
+*how* the server runs. Only remote ``streamable-http`` behind Okta Agent
+Gateway is permitted (docs/adr/0001, docs/adr/0002). An unset value or
+``stdio`` still *parses*, so this module can be imported in tests and tooling,
+but ``server.main()`` and the lifespan refuse to serve it (SPEC §1).
 
 Security posture (SPEC §2, ADR 0001): remote mode is **fail-closed**. Every
 security-relevant value must be supplied explicitly. A missing or malformed

@@ -7,6 +7,9 @@
 
 </div>
 
+> [!IMPORTANT]
+> **This fork is remote-only.** The stdio transport is **disabled** ([ADR 0002](docs/adr/0002-disable-stdio-transport.md)). The server runs only as a read-only Streamable HTTP server behind Okta Agent Gateway; see [Remote Read-Only Mode](#-remote-read-only-mode-okta-agent-gateway). The upstream stdio, device-flow and MCP-client configuration sections below are kept for reference and upstream compatibility, but **they no longer work in this fork**.
+
 ## :tada: __It's Official__ :tada:
 The Okta Open Source MCP Server integrates with LLMs and AI agents, allowing you to perform various Okta management operations using natural language and is Generally Available (GA).
 
@@ -780,7 +783,7 @@ The Okta Open Source MCP Server uses a **scope-based tool loading** mechanism to
 
 | Scope | Tools Unlocked |
 | ----- | -------------- |
-| `okta.users.read` | `list_users`, `get_user`, `get_user_profile_attributes`, `list_user_groups`, `export_users_csv` (stdio only; writes a local file, so it is removed in read-only mode) |
+| `okta.users.read` | `list_users`, `get_user`, `get_user_profile_attributes`, `list_user_groups`, `export_users_csv` (writes a local file, so it is never exposed in this fork) |
 | `okta.users.manage` | `create_user`, `update_user`, `deactivate_user`, `delete_deactivated_user` |
 | `okta.groups.read` | `list_groups`, `get_group`, `list_group_users`, `list_group_apps` |
 | `okta.groups.manage` | `create_group`, `update_group`, `delete_group`, `add_user_to_group`, `remove_user_from_group` |
@@ -847,7 +850,7 @@ All of these are **required** unless marked optional. Remote mode refuses to sta
 
 | Variable | Purpose |
 | --- | --- |
-| `OKTA_MCP_TRANSPORT` | `streamable-http` enables remote mode (default `stdio`). |
+| `OKTA_MCP_TRANSPORT` | Must be `streamable-http`. If it is unset or `stdio`, the server refuses to start (ADR 0002). |
 | `OKTA_MCP_HTTP_HOST` / `OKTA_MCP_HTTP_PORT` | Bind address inside the container (e.g. `0.0.0.0` / `8000`). |
 | `OKTA_MCP_PUBLIC_URL` | The exact `https://…/mcp` URL the gateway calls. Its host is the only accepted `Host` header. |
 | `OKTA_MCP_AUTH_ISSUER` | Issuer of the inbound tokens (the Okta authorization server linked to the gateway), `https://` only. |
@@ -861,7 +864,7 @@ All of these are **required** unless marked optional. Remote mode refuses to sta
 | `OKTA_KEY_ID` | `kid` of that app's public key. |
 | `OKTA_PRIVATE_KEY_FILE` | Path to the PEM private key (e.g. a Key Vault CSI mount). `OKTA_PRIVATE_KEY` is rejected in remote mode. |
 
-`OKTA_MCP_READ_ONLY=true` can also be set in **stdio** mode to get the same read-only allowlist locally. In remote mode it is always on, and `false` is refused.
+Read-only mode is always on (`OKTA_MCP_READ_ONLY=false` is refused).
 
 > [!IMPORTANT]
 > In remote mode every Management API call is made as the **service app**, so Okta's System Log cannot tell individual users apart. Use the server's `audit` log lines (`record.extra.audit == true`) for per-person attribution, and confirm in your tenant that the gateway's token carries the user in `sub`.
