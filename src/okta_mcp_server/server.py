@@ -29,7 +29,6 @@ from okta_mcp_server.utils.scope_guard import (
 )
 from okta_mcp_server.utils.serialization import json_response
 
-
 # Transport/security mode is decided once, at import, because FastMCP validates
 # its auth settings in __init__ and every tool module imports `mcp` from here.
 # A bad remote configuration must stop the process before anything listens.
