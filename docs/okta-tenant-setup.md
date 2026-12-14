@@ -94,7 +94,20 @@ The server accepts a token only from this issuer, for this audience, with this s
 ## Step 3: Claude Code as an AI agent, and the Agent Gateway resource
 
 Configure these in the *AI Agents* / *Agent Gateway* areas of the Admin Console. The
-beta UI may differ, so set these properties wherever they appear:
+beta UI may differ, so set these properties wherever they appear.
+
+**How the tokens flow** (per Okta's Agent Gateway documentation). There are two tokens:
+1. Claude Code signs in to the **gateway's** authorization server (Authorization Code +
+   PKCE) and presents that token to the gateway.
+2. On each tool call, the gateway does an **OAuth STS token exchange** with the org
+   authorization server. Okta checks the **delegation link** and the **resource
+   connection**, then gets a token for this server from the **`okta-mcp`** authorization
+   server on the person's behalf. The person consents once, on first use. The gateway
+   sends that second token to this server.
+
+This server validates only the second token. That's why its issuer is `okta-mcp`, not
+the gateway's authorization server, and why `cid` is the gateway's client, not Claude
+Code's. The gateway does not use Cross App Access (ID-JAG) for this hop. See ADR 0004.
 
 1. **Register Claude Code as an AI agent** in Universal Directory, with an **owner**
    (you) so it is never orphaned. Its client uses **Authorization Code + PKCE**,
@@ -104,8 +117,9 @@ beta UI may differ, so set these properties wherever they appear:
    - authentication: OAuth via the `okta-mcp` authorization server, scope `okta-mcp.read`;
    - **tool selection:** enable only the read tools you need (the server exposes
      at most the read-only allowlist anyway).
-3. **Link the agent to the resource** (agent link / connection) so only this agent
-   can reach this server through the gateway.
+3. **Create the delegation link** from the AI agent to the gateway, and an **active
+   resource connection** from the gateway to this server, so only this agent can reach
+   this server through the gateway.
 4. Note the **client ID the gateway presents** in its tokens. You'll set it as
    `OKTA_MCP_AUTH_ALLOWED_CLIENT_IDS` in step 5.
 
@@ -141,6 +155,47 @@ Check these with a real call through the gateway:
       tool doesn't exist on the server.
 - [ ] `fetch_all` on a large list stops at `OKTA_MCP_MAX_PAGES` and says so.
 - [ ] The service app's System Log entries show the expected read calls only.
+
+## Spike: per-person access (ADR 0004, preview org only)
+
+[ADR 0004](adr/0004-okta-decides-tool-access.md) (Proposed) moves the decision about **who
+may use which read tools** into Okta, through a `groups` claim. Before any code is written,
+this spike checks that Agent Gateway delivers a **per-person** token from this server's
+authorization server. Do it in the preview org after steps 1–4.
+
+**Set up:**
+1. Create two groups: `okta-mcp.users.read` and `okta-mcp.logs.read`. Create two test
+   users: **A** in the first group, **B** in the second. Add both to `okta-mcp-readers`.
+2. On the `okta-mcp` authorization server, *Claims → Add claim*:
+   - name `okta_mcp_groups`, include in **Access Token**;
+   - value type **Groups**, filter **Starts with** `okta-mcp.`;
+   - include in any scope.
+
+**Check:**
+- [ ] **Token Preview** (on the `okta-mcp` authorization server). Pick the client the
+      gateway uses, then user A, then user B, with scope `okta-mcp.read`.
+      `okta_mcp_groups` must be `["okta-mcp.users.read"]` for A and
+      `["okta-mcp.logs.read"]` for B.
+- [ ] **Through the gateway:** A and B each run one tool from Claude Code. Each person
+      consents once the first time. Then:
+  - In the server's `audit` lines (deploy/k8s README query), the two calls show
+    **different `sub`/`uid`**, and `cid` is the gateway's client.
+  - Note any `act` and `sub_profile` values.
+- [ ] **System Log:** for each call, look for an access-token grant by the `okta-mcp`
+      authorization server to the gateway's client, for that user.
+- [ ] Record `iss`, `aud` and `cid` (they must match the server's settings) and the
+      consent behaviour.
+
+**Result:**
+- **Pass** if all three checks agree that tokens are issued per person by this
+  authorization server. Tell Claude, which starts the code work. After the code ships,
+  repeat with A and B:
+  - each sees and runs only their area's tools;
+  - removing A from the group denies A within 5 minutes;
+  - note whether the gateway shows each person their own tool list or a cached one.
+- **Fail** if the server sees the same `sub` for both users, a `sub` equal to a client
+  ID, or `401` because of the issuer. Then ADR 0004 is Rejected and access stays
+  gateway-wide (tool selection).
 
 ## Key rotation
 

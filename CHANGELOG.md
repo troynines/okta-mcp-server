@@ -30,6 +30,8 @@ All notable changes to this project will be documented in this file.
 - **AKS manifests** in `deploy/k8s/`: Pod Security `restricted` namespace, Workload Identity service account, Key Vault Secrets Store CSI mount for the key, hardened deployment, ClusterIP service, TLS ingress for `/mcp` only, default-deny NetworkPolicy, PDB, and kustomization with a digest-pinned image. `check-placeholders.sh` refuses to continue while any `REPLACE_` value remains. Validated with `kubeconform -strict` (including the `SecretProviderClass` CRD schema).
 - `tests/remote/test_deployment_hardening.py`: CI checks the Dockerfile, compose file and manifests against SPEC §10.
 - GitHub Actions: `tests.yml` (pytest) and `container-scan.yml` (build, runtime-invariant checks, and Trivy pinned to v0.77.0 with `exit-code 1` on fixable HIGH/CRITICAL or secrets, rescanned weekly). Actions are pinned to commit SHAs and the workflow token is `contents: read`.
+- **ADR 0004 (Proposed): Okta decides per-person tool access** through an `okta_mcp_groups` claim, with a no-write floor that stays fixed in code. It includes an assessment of Cross App Access / ID-JAG, which is not used: Agent Gateway uses brokered-consent STS, and ID-JAG can't target the Okta Management API. There's a design doc in `docs/superpowers/specs/`. Code is gated on the preview-org spike now described in the runbook.
+- Runbook: corrected the Agent Gateway token flow. The server receives a token that the gateway gets from the `okta-mcp` authorization server through STS token exchange. It is not Claude Code's own token.
 - Docs: `docs/okta-tenant-setup.md` (Okta runbook), `deploy/k8s/README.md` (deploy steps plus Log Analytics audit queries and alerts), ADR 0003, SPEC §5.5, §9 and §10.
 - `SECURITY.md` threat model.
 
