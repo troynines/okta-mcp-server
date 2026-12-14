@@ -29,10 +29,10 @@ section numbers here match that ADR's Decision list. Behaviour inherited unchang
 ## §4 Read-only
 - 4.1 Remote mode MUST be read-only; `OKTA_MCP_READ_ONLY=false` MUST be refused.
 - 4.2 A read-only server MUST refuse to start if `OKTA_SCOPES` contains any `okta.*` scope not ending in `.read`.
-- 4.3 Tool exposure MUST be an allowlist: registry tools with a `.read` scope, `.read` scope stubs, and `get_scope_status`, minus tools with local side effects. All other tools MUST be removed, including unregistered ones.
+- 4.3 Tool exposure MUST be an allowlist: registry tools with a `.read` scope, `.read` scope stubs (stdio only), and `get_scope_status`, minus tools with local side effects. All other tools MUST be removed, including unregistered ones.
 - 4.4 After pruning, the server MUST verify the public `list_tools()` result against the allowlist and MUST abort startup on any mismatch.
 - 4.5 At call time, a tool requiring a non-`.read` scope MUST be refused without running its body.
-- 4.6 Read-only servers MUST NOT advertise write scopes (no `.manage` stubs, no "add a scope" advice for writes).
+- 4.6 Read-only servers MUST NOT advertise write scopes (no `.manage` stubs, no "add a scope" advice for writes). Remote mode MUST NOT register scope stubs at all, because remote callers cannot change the server's scopes.
 - 4.7 Every registered tool MUST appear in `TOOL_SCOPE_REGISTRY` (CI-enforced).
 - Tests: `test_read_only.py`, `test_registry_completeness.py`, `test_runtime_config.py::TestRemoteMode::test_read_only_false_refused`.
 
@@ -40,7 +40,7 @@ section numbers here match that ADR's Decision list. Behaviour inherited unchang
 - 5.1 Remote mode MUST call Okta with the Okta SDK's `PrivateKey` mode, using a key read from `OKTA_PRIVATE_KEY_FILE`.
 - 5.2 `OKTA_PRIVATE_KEY` (key material in an env var) MUST be refused in remote mode.
 - 5.3 One SDK client SHOULD be reused per process.
-- 5.4 Calls to Okta OAuth endpoints MUST have timeouts.
+- 5.4 Every HTTP call to Okta (OAuth token requests and Management API calls) MUST have a timeout. The SDK's default of 0 means none, so it is set explicitly.
 - Tests: `test_service_auth.py`.
 
 ## §6 One-time initialisation
@@ -48,7 +48,7 @@ section numbers here match that ADR's Decision list. Behaviour inherited unchang
 - Tests: `test_http_transport.py::test_valid_token_calls_tool_and_context_is_built_once`, `tests/test_server_lifespan.py`.
 
 ## §7 Audit
-- 7.1 Every tool call through `@require_scopes` or `@audited` MUST emit exactly one log record with `audit=True`, carrying tool name, outcome (`ok`/`error`/`denied`/`exception`), duration, and caller identity (`sub`, `cid`, `uid` when present).
+- 7.1 Every exposed tool MUST be wrapped by `@require_scopes` or `@audited`, and every call MUST emit exactly one log record with `audit=True`, carrying tool name, outcome (`ok`/`error`/`denied`/`exception`), duration, and caller identity (`sub`, `cid`, `uid` when present).
 - 7.2 Audit records MUST include argument names only, never argument values.
 - 7.3 An audit failure MUST NOT fail the tool call.
 - Tests: `test_audit.py`.

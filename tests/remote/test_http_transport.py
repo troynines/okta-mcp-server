@@ -17,12 +17,14 @@ from __future__ import annotations
 import json
 
 import pytest
+from loguru import logger
 from mcp.server.fastmcp import Context, FastMCP
 from starlette.testclient import TestClient
 
 import okta_mcp_server.server as server_module
 from okta_mcp_server.server import OktaAppContext, _fastmcp_kwargs, okta_authorisation_flow
 from okta_mcp_server.utils.runtime_config import load_runtime_config
+from okta_mcp_server.utils.scope_guard import require_scopes
 from tests.remote.helpers import FakeJWKClient, mint, new_rsa_key, remote_env
 
 KEY = new_rsa_key()
@@ -46,6 +48,7 @@ def app(monkeypatch):
     seen_managers: list[object] = []
 
     @mcp.tool()
+    @require_scopes("okta.users.read")
     async def whoami(ctx: Context) -> dict:
         # Progress/log notifications must not break stateless JSON responses
         # (list tools call ctx.info during fetch_all).
@@ -117,3 +120,25 @@ def test_valid_token_calls_tool_and_context_is_built_once(app):
         assert body["result"]["isError"] is False
     # Two stateless requests, both served from the single pre-built context.
     assert seen == [manager, manager]
+
+
+def test_audit_line_carries_identity_from_verified_token(app):
+    """SPEC §7.1: the token verified by the SDK middleware must reach the audit record."""
+    client, _, _ = app
+    records: list[dict] = []
+    sink = logger.add(lambda m: records.append(m.record), filter=lambda r: r["extra"].get("audit"))
+    try:
+        response = client.post(
+            "/mcp", json=_rpc("tools/call", {"name": "whoami", "arguments": {}}), headers=_headers(mint(KEY))
+        )
+        assert response.status_code == 200, response.text
+    finally:
+        logger.remove(sink)
+    assert len(records) == 1
+    extra = records[0]["extra"]
+    assert extra["tool"] == "whoami"
+    assert extra["outcome"] == "ok"
+    assert extra["principal"] == "token"
+    assert extra["sub"] == "admin@example.com"
+    assert extra["cid"] == "0oa-gateway"
+    assert extra["uid"] == "00u-admin"

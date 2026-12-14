@@ -94,6 +94,8 @@ def audited(fn: Callable) -> Callable:
             outcome = classify_outcome(result)
             return result
         finally:
-            emit_audit(fn.__name__, outcome, started, supplied_arg_names(fn, args, kwargs))
+            # wrapper.__name__, read at call time, so a later rename of the
+            # registered tool (scope stubs do this) is what gets logged.
+            emit_audit(wrapper.__name__, outcome, started, supplied_arg_names(fn, args, kwargs))
 
     return wrapper

@@ -11,6 +11,8 @@ All notable changes to this project will be documented in this file.
   - **Service credential** (`utils/auth/service_auth.py`) uses the Okta SDK's `PrivateKey` mode with the key read from `OKTA_PRIVATE_KEY_FILE`. One cached client per process. No keyring or device flow.
   - **Audit log** (`utils/audit.py`): one `audit=True` record per tool call with token `sub`/`cid`/`uid`, tool, outcome and duration. Only argument names are logged, never values.
   - DNS-rebinding protection pinned to the public host; browser `Origin`s are rejected; unauthenticated `GET /healthz`.
+  - The Okta SDK client sets `requestTimeout` explicitly (30 s). The SDK default of 0 means **no timeout**.
+  - No scope-info stubs in remote mode: remote callers cannot change the server's scopes. In stdio mode, stubs are now audited like every other tool.
 - Registry-completeness test: every registered tool must have a declared scope.
 - `SECURITY.md` threat model.
 

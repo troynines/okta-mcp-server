@@ -37,6 +37,12 @@ from okta_mcp_server.utils.runtime_config import ConfigError
 
 USER_AGENT = "okta-mcp-server-remote"
 
+#: Total per-request timeout (seconds) for the Okta SDK, covering both token
+#: requests and Management API calls. The SDK's default is 0, which it treats as
+#: NO timeout (aiohttp ClientTimeout(total=None)), so a stalled connection would
+#: hang a tool call forever (SPEC §5.4).
+SDK_REQUEST_TIMEOUT_SECONDS = 30
+
 
 def validate_org_url(raw: str | None) -> str:
     """Return a normalised ``https://host`` org URL, or raise :class:`ConfigError`.
@@ -118,6 +124,7 @@ class ServiceAuthManager:
                     "privateKey": self.private_key_file,
                     "kid": self.key_id,
                     "userAgent": USER_AGENT,
+                    "requestTimeout": SDK_REQUEST_TIMEOUT_SECONDS,
                 }
             )
         return self._client

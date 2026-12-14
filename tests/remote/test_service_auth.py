@@ -83,6 +83,7 @@ class TestServiceAuthManager:
         assert config["privateKey"] == key_file  # a path, never the key material
         assert config["scopes"] == ["okta.users.read", "okta.groups.read"]
         assert config["kid"] == "kid-1"
+        assert config["requestTimeout"] > 0  # SPEC §5.4: the SDK default (0) means no timeout
 
     @pytest.mark.asyncio
     async def test_get_okta_client_uses_cached_service_client(self, key_file):
@@ -91,7 +92,8 @@ class TestServiceAuthManager:
             assert await get_okta_client(manager) is await get_okta_client(manager)
         client_cls.assert_called_once()
 
-    def test_real_sdk_accepts_config(self, key_file):
+    def test_real_sdk_accepts_config_and_applies_timeout(self, key_file):
         # No network: constructing the SDK client only validates configuration.
         client = ServiceAuthManager(_env(key_file)).get_client()
-        assert client is not None
+        timeout = client.get_request_executor()._http_client._timeout
+        assert timeout.total == 30

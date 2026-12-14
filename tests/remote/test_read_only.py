@@ -124,3 +124,44 @@ def test_stubs_skip_manage_scopes_in_read_only(monkeypatch):
     stubs._register_stubs()
     assert stubs.SCOPE_STUB_REGISTRY, "read stubs should still be registered"
     assert all(scope.endswith(".read") for scope in stubs.SCOPE_STUB_REGISTRY.values())
+
+
+def test_remote_mode_registers_no_stubs(monkeypatch):
+    """SPEC §4.6: remote callers cannot change scopes, so no stubs are advertised."""
+    import okta_mcp_server.utils.scope_stubs as stubs
+    from okta_mcp_server.utils.runtime_config import get_runtime_config
+    from tests.remote.helpers import remote_env
+
+    for key, value in remote_env().items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("OKTA_SCOPES", "")
+    get_runtime_config.cache_clear()
+    monkeypatch.setattr(stubs, "SCOPE_STUB_REGISTRY", {})
+    server = FastMCP("remote-stubs-test")
+    monkeypatch.setattr("okta_mcp_server.server.mcp", server)
+    stubs._register_stubs()
+    assert stubs.SCOPE_STUB_REGISTRY == {}
+
+
+@pytest.mark.asyncio
+async def test_stub_calls_are_audited_under_their_tool_name(monkeypatch):
+    """SPEC §7.1: stubs are exposed tools, so they must be audited too."""
+    from loguru import logger
+
+    import okta_mcp_server.utils.scope_stubs as stubs
+    from okta_mcp_server.utils.runtime_config import get_runtime_config
+
+    monkeypatch.setenv("OKTA_SCOPES", "")
+    get_runtime_config.cache_clear()
+    monkeypatch.setattr(stubs, "SCOPE_STUB_REGISTRY", {})
+    server = FastMCP("stub-audit-test")
+    monkeypatch.setattr("okta_mcp_server.server.mcp", server)
+    stubs._register_stubs()
+
+    records: list[dict] = []
+    sink = logger.add(lambda m: records.append(m.record), filter=lambda r: r["extra"].get("audit"))
+    try:
+        await server.call_tool("users_read_scope_info", {})
+    finally:
+        logger.remove(sink)
+    assert [r["extra"]["tool"] for r in records] == ["users_read_scope_info"]
