@@ -1,0 +1,19 @@
+# Render: kubectl kustomize deploy/k8s
+# Apply:  ./deploy/k8s/check-placeholders.sh && kubectl apply -k deploy/k8s
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - serviceaccount.yaml
+  - configmap.yaml
+  - secretproviderclass.yaml
+  - deployment.yaml
+  - service.yaml
+  - ingress.yaml
+  - networkpolicy.yaml
+  - pdb.yaml
+images:
+  # Pin by digest: a tag can be re-pointed, a digest cannot.
+  - name: okta-mcp-server
+    newName: REPLACE_ACR_LOGIN_SERVER/okta-mcp-server
+    digest: sha256:REPLACE_IMAGE_DIGEST

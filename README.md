@@ -7,6 +7,9 @@
 
 </div>
 
+> [!IMPORTANT]
+> **This fork is remote-only.** The stdio transport is **disabled** ([ADR 0002](docs/adr/0002-disable-stdio-transport.md)). The server runs only as a read-only Streamable HTTP server behind Okta Agent Gateway; see [Remote Read-Only Mode](#-remote-read-only-mode-okta-agent-gateway). The upstream stdio, device-flow and MCP-client configuration sections below are kept for reference and upstream compatibility, but **they no longer work in this fork**.
+
 ## :tada: __It's Official__ :tada:
 The Okta Open Source MCP Server integrates with LLMs and AI agents, allowing you to perform various Okta management operations using natural language and is Generally Available (GA).
 
@@ -780,7 +783,7 @@ The Okta Open Source MCP Server uses a **scope-based tool loading** mechanism to
 
 | Scope | Tools Unlocked |
 | ----- | -------------- |
-| `okta.users.read` | `list_users`, `get_user`, `get_user_profile_attributes`, `list_user_groups` |
+| `okta.users.read` | `list_users`, `get_user`, `get_user_profile_attributes`, `list_user_groups`, `export_users_csv` (writes a local file, so it is never exposed in this fork) |
 | `okta.users.manage` | `create_user`, `update_user`, `deactivate_user`, `delete_deactivated_user` |
 | `okta.groups.read` | `list_groups`, `get_group`, `list_group_users`, `list_group_apps` |
 | `okta.groups.manage` | `create_group`, `update_group`, `delete_group`, `add_user_to_group`, `remove_user_from_group` |
@@ -824,7 +827,59 @@ Then restart your MCP client so the server picks up the new scope list.
 > Start with the minimum set of scopes your use-case requires. For example, if you only need to read users and brands, use `okta.users.read okta.brands.read`. Adding `okta.*.manage` scopes enables write operations — only grant those if needed.
 
 > [!NOTE]
-> Scopes follow the pattern `okta.<resource>.read` for read-only access and `okta.<resource>.manage` for full read+write access. You do **not** need both — `okta.users.manage` implicitly enables all read operations on users.
+> Scopes follow the pattern `okta.<resource>.read` for read-only access and `okta.<resource>.manage` for write access. Scope matching is **exact**: `okta.users.manage` does **not** enable the `okta.users.read` tools on this server, so list both if you need read and write.
+
+## 🌐 Remote Read-Only Mode (Okta Agent Gateway)
+
+The server can also run as a **remote, read-only** MCP server over Streamable HTTP, for use behind [Okta Agent Gateway](https://developer.okta.com/docs/concepts/agent-gateway/) (Okta for AI Agents). The design and its trade-offs are recorded in [`docs/adr/0001-remote-read-only-transport.md`](docs/adr/0001-remote-read-only-transport.md), and the normative requirements are in [`SPEC.md`](SPEC.md).
+
+> [!WARNING]
+> Agent Gateway is a **beta** Okta feature. Validate it in a non-production org first.
+
+In remote mode the server:
+
+- **Requires a valid Okta-issued JWT on every request.** It checks the RS256 signature against the authorization server's JWKS, plus `iss`, `aud`, `exp`/`iat`/`nbf`, the required `scp` scope(s) and, optionally, an allowlist of client IDs (`cid`). A missing or invalid token gets `401`.
+- **Is read-only, and this cannot be turned off.** It refuses to start if `OKTA_SCOPES` contains any write scope. It exposes only an allowlist of read tools, and it re-checks the public tool list at startup and aborts if any other tool is still listed.
+- **Calls Okta as an API Services app** using the Okta SDK's Private Key JWT mode, with the key read from a **file** and **DPoP-bound** access tokens. It does not use keyring, the device flow or a browser.
+- **Limits bulk reads:** `fetch_all` stops at `OKTA_MCP_MAX_PAGES` (default 10 pages) and says it was truncated.
+- **Writes one `audit` log line per tool call.** Each line holds the caller's token `sub`/`cid`/`uid`, the tool name, the outcome and the duration. Only argument *names* are logged, never their values.
+- Accepts only its public host in the `Host` header, rejects browser `Origin`s, and serves an unauthenticated `GET /healthz` for Kubernetes probes.
+
+### Environment variables (remote mode)
+
+All of these are **required** unless marked optional. Remote mode refuses to start if any is missing or unsafe; it never falls back to a default.
+
+| Variable | Purpose |
+| --- | --- |
+| `OKTA_MCP_TRANSPORT` | Must be `streamable-http`. If it is unset or `stdio`, the server refuses to start (ADR 0002). |
+| `OKTA_MCP_HTTP_HOST` / `OKTA_MCP_HTTP_PORT` | Bind address inside the container (e.g. `0.0.0.0` / `8000`). |
+| `OKTA_MCP_PUBLIC_URL` | The exact `https://…/mcp` URL the gateway calls. Its host is the only accepted `Host` header. |
+| `OKTA_MCP_AUTH_ISSUER` | Issuer of the inbound tokens (the Okta authorization server linked to the gateway), `https://` only. |
+| `OKTA_MCP_AUTH_AUDIENCE` | Expected `aud` claim of inbound tokens. |
+| `OKTA_MCP_AUTH_REQUIRED_SCOPES` | Space-separated scope(s) every inbound token must carry in `scp`. |
+| `OKTA_MCP_AUTH_ALLOWED_CLIENT_IDS` | *Optional, recommended.* Space-separated `cid` allowlist (the gateway's client). A warning is logged if unset. |
+| `OKTA_MCP_AUTH_JWKS_URI` | *Optional.* Defaults to `{issuer}/v1/keys`. |
+| `OKTA_ORG_URL` | Your Okta org, `https://` with no path. |
+| `OKTA_CLIENT_ID` | Client ID of the API Services app the server uses to call Okta. |
+| `OKTA_SCOPES` | Space-separated **`okta.*.read`** scopes only. |
+| `OKTA_KEY_ID` | `kid` of that app's public key. |
+| `OKTA_PRIVATE_KEY_FILE` | Path to the PEM private key (e.g. a Key Vault CSI mount). `OKTA_PRIVATE_KEY` is rejected in remote mode. |
+| `OKTA_MCP_MAX_PAGES` | *Optional.* Most pages one `fetch_all` call may fetch, 1–500. Default **10** (about 2,000 records). Tool arguments cannot raise it ([ADR 0003](docs/adr/0003-egress-limits-and-deployment-hardening.md)). |
+| `OKTA_LOG_LEVEL` | *Optional.* `INFO` (default), `SUCCESS`, `WARNING`, `ERROR` or `CRITICAL`. `DEBUG`/`TRACE` are **refused** in remote mode because debug lines contain search filters and profile values. |
+
+`OKTA_LOG_FILE` is refused in remote mode: logs go to stdout only, for the cluster's log pipeline.
+
+Read-only mode is always on (`OKTA_MCP_READ_ONLY=false` is refused).
+
+### Deploying
+
+- **Okta tenant:** follow [`docs/okta-tenant-setup.md`](docs/okta-tenant-setup.md) (service app, custom authorization server, AI agent, gateway, group and MFA).
+- **AKS:** manifests and steps in [`deploy/k8s/`](deploy/k8s/README.md) (Key Vault CSI + Workload Identity, Pod Security restricted, default-deny NetworkPolicy, audit-log queries).
+- **Local test against a non-production org:** `docker compose up --build`. The compose file runs the same hardened image read-only, binds to `127.0.0.1` only, mounts the key as a file, and refuses to start until every required variable is set (see the comments at the top of `docker-compose.yml`).
+- The image is multi-stage, runs as UID 10001, and is scanned in CI (`.github/workflows/container-scan.yml`), which fails on fixable HIGH/CRITICAL CVEs or secrets.
+
+> [!IMPORTANT]
+> In remote mode every Management API call is made as the **service app**, so Okta's System Log cannot tell individual users apart. Use the server's `audit` log lines (`record.extra.audit == true`) for per-person attribution, and confirm in your tenant that the gateway's token carries the user in `sub`.
 
 ## �🔐 Authentication
 
@@ -848,6 +903,9 @@ The MCP Server will automatically initiate the appropriate authentication flow b
 > Using the MCP Server will consume Management API rate limits according to your subscription plan. Refer to the [Rate Limit Policy](https://developer.okta.com/docs/reference/rate-limits/) for more information.
 
 ## 🩺 Troubleshooting
+
+> [!IMPORTANT]
+> **This fork runs only in remote mode, where `OKTA_LOG_LEVEL=DEBUG`/`TRACE` and `OKTA_LOG_FILE` are refused at startup** ([ADR 0003](docs/adr/0003-egress-limits-and-deployment-hardening.md)), because debug lines contain search filters and profile values. The debug-mode and log-file steps below are upstream (stdio) guidance and do not apply. To troubleshoot here: read the pod's stdout logs and the `audit` lines (see [`deploy/k8s/README.md`](deploy/k8s/README.md)), and reproduce problems against a **non-production** org with `docker compose up`.
 
 When encountering issues with the Okta Open Source MCP Server, several troubleshooting options are available to help diagnose and resolve problems.
 

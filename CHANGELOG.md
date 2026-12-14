@@ -1,6 +1,53 @@
 # Changelog
 All notable changes to this project will be documented in this file.
 
+## Unreleased (fork)
+
+### Changed
+- **The stdio transport is disabled; the server is remote-only** ([ADR 0002](docs/adr/0002-disable-stdio-transport.md), supersedes ADR 0001 Decision 1). `okta-mcp-server` exits with code 1 unless `OKTA_MCP_TRANSPORT=streamable-http`. The lifespan refuses to serve without the remote context, which also blocks `mcp run`/`mcp dev`, which bypass `main()`. It never falls back to the device flow or keyring. The stdio code stays in the tree, unreachable, for upstream compatibility.
+- The Dockerfile no longer sets `PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring`.
+- **Dockerfile rebuilt as a hardened multi-stage image** (ADR 0003, SPEC §10.1). `uv` stays in the builder stage. Dependencies come from `uv.lock` (`--frozen --no-dev`) and the project is installed non-editable. The image runs as fixed UID/GID `10001` and the code is root-owned. Bytecode is precompiled, so it runs on a read-only root filesystem. `pip` is removed, Debian security updates are applied, and the base is bumped to a current `python:3.13-slim` digest. A Trivy scan of the old base found 59 fixable HIGH/CRITICAL OS CVEs; the new image has none.
+- **`docker-compose.yml` replaced** with a local harness for remote mode. The old file was for stdio and broke once stdio was disabled. Every required variable uses `${VAR:?}`, the key is a compose secret (file), the port is published on `127.0.0.1` only, and the container runs `read_only` with `cap_drop: ALL` and `no-new-privileges`.
+- The Dockerfile no longer has a `# syntax=docker/dockerfile:1` line. It pulled an unpinned BuildKit frontend image at build time.
+- **`ruff-check` CI is now a ratchet** (`scripts/ruff_ratchet.py`, tests in `tests/ci/`). Root cause: upstream's workflow ran ruff over the whole repo, which has always failed (382 inherited findings), so the check was permanently red and ignored. It now fails only on findings a PR adds, per changed file and rule, compared with the base branch, and on new or previously formatted files left unformatted. The license header is exempt from E501. Blast radius: CI only, nothing ships in the image. Verification: tests prove it fails on a planted finding and on unformatted new files, passes on untouched legacy debt, fails closed without a base commit, and escapes PR-controlled file names in annotations; a mutation of the comparison breaks 4 tests. The workflow is SHA-pinned, `contents: read`, with no approval environment, since `pull_request` runs get no secrets.
+- Fixed the one new lint finding the ratchet caught on this branch: an `E402` from a late import added to `applications.py` (moved into the top import block).
+- `.env.example` rewritten for remote mode as a docker compose template. It holds placeholders only, takes the private key as a host path (`OKTA_PRIVATE_KEY_PATH`) rather than a value, and lists the variables remote mode refuses (`OKTA_LOG_FILE`, `OKTA_PRIVATE_KEY`) or that should stay unset (`OKTA_MCP_INCLUDE_RAW`).
+- `.dockerignore` excludes `.env*`, `*.pem`/`*.key`, `deploy/` and `docs/`; `.gitignore` excludes private-key files.
+- **Remote mode refuses `OKTA_LOG_LEVEL=DEBUG`/`TRACE` and `OKTA_LOG_FILE`** (SPEC §9.1). The MCP SDK's log level is pinned to the validated level.
+- **`fetch_all` is capped deployment-wide** by `OKTA_MCP_MAX_PAGES` (default 10, range 1–500), enforced in `paginate_all_results` (SPEC §9.2). Upstream allowed 500 pages per call. `list_catalog_apps`, which has its own pagination loop, applies the same cap. The internal duplicate-check loops in three write tools are exempt, because those tools are never exposed in read-only mode.
+- **Okta Management API tokens are DPoP-bound** (`dpopEnabled: True`, SPEC §5.5). The service app must have "Require DPoP header in token requests" enabled (see `docs/okta-tenant-setup.md`).
+- A token that is validly signed but refused by the `cid` allowlist now logs that `cid`, so the gateway's client id can be found when the allowlist is first set (SPEC §9.3).
+- The upstream stdio-lifespan tests are replaced by tests that the lifespan and entry point refuse stdio.
+
+### Added
+- **Remote, read-only Streamable HTTP mode** for use behind Okta Agent Gateway (`OKTA_MCP_TRANSPORT=streamable-http`). The design is in `docs/adr/0001-remote-read-only-transport.md` and the requirements are in `SPEC.md`.
+  - **Inbound auth**: Okta JWTs are validated through the MCP SDK's `TokenVerifier` hook (`utils/auth/token_verifier.py`). The RS256 signature is checked against the JWKS, along with `iss`/`aud`/`exp`/`nbf`, the required `scp`, and an optional `cid` allowlist. A missing or invalid token gets `401` with RFC 9728 metadata.
+  - **Fail-closed config** (`utils/runtime_config.py`): every security-relevant value is required, and `http://` URLs, embedded credentials and unrecognised booleans are refused.
+  - **Mandatory read-only allowlist**: startup refuses non-`.read` Okta scopes. Tools outside the allowlist are removed, including unregistered ones. The public `list_tools()` result is re-checked so a change to FastMCP's private `_tool_manager` aborts startup instead of failing open. `@require_scopes` also refuses write scopes at call time.
+  - **Service credential** (`utils/auth/service_auth.py`) uses the Okta SDK's `PrivateKey` mode with the key read from `OKTA_PRIVATE_KEY_FILE`. One cached client per process. No keyring or device flow.
+  - **Audit log** (`utils/audit.py`): one `audit=True` record per tool call with token `sub`/`cid`/`uid`, tool, outcome and duration. Only argument names are logged, never values.
+  - DNS-rebinding protection pinned to the public host; browser `Origin`s are rejected; unauthenticated `GET /healthz`.
+  - The Okta SDK client sets `requestTimeout` explicitly (30 s). The SDK default of 0 means **no timeout**.
+  - No scope-info stubs in remote mode: remote callers cannot change the server's scopes. The stub code is also wrapped with `@audited`.
+- Registry-completeness test: every registered tool must have a declared scope.
+- **AKS manifests** in `deploy/k8s/`: Pod Security `restricted` namespace, Workload Identity service account, Key Vault Secrets Store CSI mount for the key, hardened deployment, ClusterIP service, TLS ingress for `/mcp` only, default-deny NetworkPolicy, PDB, and kustomization with a digest-pinned image. `check-placeholders.sh` refuses to continue while any `REPLACE_` value remains. Validated with `kubeconform -strict` (including the `SecretProviderClass` CRD schema).
+- `tests/remote/test_deployment_hardening.py`: CI checks the Dockerfile, compose file and manifests against SPEC §10.
+- GitHub Actions: `tests.yml` (pytest) and `container-scan.yml` (build, runtime-invariant checks, and Trivy pinned to v0.77.0 with `exit-code 1` on fixable HIGH/CRITICAL or secrets, rescanned weekly). Actions are pinned to commit SHAs and the workflow token is `contents: read`.
+- Docs: `docs/okta-tenant-setup.md` (Okta runbook), `deploy/k8s/README.md` (deploy steps plus Log Analytics audit queries and alerts), ADR 0003, SPEC §5.5, §9 and §10.
+- `SECURITY.md` threat model.
+
+### Fixed
+- In stateless HTTP mode the MCP SDK enters the lifespan **on every request**. Authentication and pruning now run once per process and the lifespan reuses the context.
+- **`export_users_csv` was missing from `TOOL_SCOPE_REGISTRY` and had no `@require_scopes`**, so it was never scope-pruned or audited. It is now registered (`okta.users.read`) and guarded, and it is excluded from read-only mode because it writes a file at a caller-chosen path. The arbitrary-path write itself is still open (see `SECURITY.md`).
+- `OKTA_ORG_URL` with `http://`, a path or credentials is now refused. Previously `http://x` became `https://http://x`.
+- The four OAuth `requests.post` calls in `auth_manager.py` now have timeouts.
+- `okta_mcp_server.main()` no longer raises `ValueError` on shutdown. It used to pass `None` to `asyncio.run`.
+- Docs: `okta.X.manage` does **not** enable `okta.X.read` tools (matching is exact). The README and the registry docstring said otherwise.
+
+### Dependencies
+- Dev group: `pyyaml>=6.0.3`, declared explicitly. It was already in the lock file transitively; the deployment-hardening tests use it.
+- `pyjwt[crypto]>=2.15.1` is now a declared dependency, since it is imported directly. The lock resolves the same 79 packages with no version changes.
+
 ## v1.1.8
 
 ### Fixed

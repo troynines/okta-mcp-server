@@ -32,6 +32,8 @@ import os
 import re
 from typing import Any
 
+from okta_mcp_server.utils.audit import audited
+from okta_mcp_server.utils.runtime_config import get_runtime_config, is_read_only
 from okta_mcp_server.utils.scope_registry import TOOL_SCOPE_REGISTRY
 from okta_mcp_server.utils.serialization import json_response
 
@@ -96,8 +98,16 @@ def _register_stubs() -> None:
 
     from loguru import logger
 
+    # Remote callers (AI agents behind Agent Gateway) cannot edit the server's
+    # OKTA_SCOPES, so "add this scope to your mcp.json" advice is useless to
+    # them and only advertises capabilities. Register no stubs (SPEC §4.6).
+    if get_runtime_config().is_remote:
+        logger.info("[scope-stubs] Remote mode: scope-info stubs are not registered")
+        return
+
     okta_scopes_env = os.environ.get("OKTA_SCOPES", "")
     configured: set[str] = set(okta_scopes_env.split()) if okta_scopes_env else set()
+    read_only = is_read_only()
 
     # Group tool names by the scope they require
     by_scope: dict[str, list[str]] = {}
@@ -108,6 +118,10 @@ def _register_stubs() -> None:
     for scope in sorted(by_scope.keys()):
         if scope in configured:
             continue  # real tools for this scope are active — no stub needed
+        if read_only and not scope.endswith(".read"):
+            # Read-only policy (ADR 0001 §4): never advertise write scopes or
+            # nudge the user/LLM toward granting more privilege.
+            continue
 
         tools = by_scope[scope]
         stub_name = _scope_to_stub_name(scope)
@@ -116,7 +130,7 @@ def _register_stubs() -> None:
         # Wrap in the same json_response boundary every statically-defined
         # @mcp.tool() function gets, so this dynamically-registered tool
         # cannot leak a plain-text exception if its body ever raises.
-        stub_fn = json_response(_make_stub_fn(scope, tools))
+        stub_fn = audited(json_response(_make_stub_fn(scope, tools)))
         stub_fn.__name__ = stub_name
         stub_fn.__doc__ = _build_stub_description(scope, tools)
 

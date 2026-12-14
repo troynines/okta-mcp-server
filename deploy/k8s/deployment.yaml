@@ -1,0 +1,88 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: okta-mcp-server
+  namespace: okta-mcp
+  labels:
+    app.kubernetes.io/name: okta-mcp-server
+spec:
+  # Two replicas: the server is stateless (SPEC §6), so either pod can serve
+  # any request and one can be drained during node upgrades.
+  replicas: 2
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: okta-mcp-server
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: okta-mcp-server
+    spec:
+      serviceAccountName: okta-mcp-server
+      automountServiceAccountToken: false
+      enableServiceLinks: false        # no env vars describing other services
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: okta-mcp-server
+      containers:
+        - name: okta-mcp-server
+          # Pinned by digest in kustomization.yaml, never by a mutable tag.
+          image: okta-mcp-server
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef:
+                name: okta-mcp-config
+          ports:
+            - name: http
+              containerPort: 8000
+              protocol: TCP
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            privileged: false
+            capabilities:
+              drop: ["ALL"]
+          # /healthz is unauthenticated and reports liveness only; the Ingress
+          # does not expose it.
+          startupProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: "1", memory: 512Mi}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: okta-secrets
+              mountPath: /mnt/okta-secrets
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Mi
+        - name: okta-secrets
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: okta-mcp-keyvault

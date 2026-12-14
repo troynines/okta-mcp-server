@@ -28,10 +28,14 @@ It has three responsibilities:
 
 import functools
 import inspect
+import time
 from typing import Any, Optional
 
 from loguru import logger
 from okta.exceptions.exceptions import ForbiddenException, UnauthorizedException
+
+from okta_mcp_server.utils.audit import classify_outcome, emit_audit, supplied_arg_names
+from okta_mcp_server.utils.runtime_config import is_read_only
 
 # ---------------------------------------------------------------------------
 # Module-level pruning state — populated once at startup by prune_tools_by_scope
@@ -62,6 +66,25 @@ _SCOPE_ERROR_TEMPLATE = (
     "Update OKTA_SCOPES in your MCP client configuration (e.g. mcp.json / settings.json), "
     "grant the scope(s) to your Okta application, then re-authenticate."
 )
+
+
+class _Denied:
+    """Marks a guard refusal so the audit line says ``denied`` rather than ``error``."""
+
+    _denied = True
+
+    def __init__(self, value: Any) -> None:
+        self.value = value
+
+
+_READ_ONLY_ERROR = (
+    "This server is running in read-only mode. Write operations are disabled by policy "
+    "and cannot be enabled by adding scopes. Do not retry."
+)
+
+
+def _read_only_error(return_type: str) -> Any:
+    return [{"error": _READ_ONLY_ERROR}] if return_type == "list" else {"error": _READ_ONLY_ERROR}
 
 
 def _scope_error_message(scopes: list[str]) -> str:
@@ -172,6 +195,28 @@ def require_scopes(*required_scopes: str, error_return_type: str = "dict"):
     def decorator(fn: Any) -> Any:
         @functools.wraps(fn)
         async def wrapper(*args, **kwargs) -> Any:
+            # Every real tool passes through here, so this is also where the
+            # per-call audit line is written (ADR 0001 §7). The finally block
+            # guarantees one line per call, whichever branch returns.
+            started = time.monotonic()
+            outcome = "exception"
+            try:
+                result = await _guarded_call(args, kwargs)
+                outcome = "denied" if getattr(result, "_denied", False) else classify_outcome(result)
+                return result.value if isinstance(result, _Denied) else result
+            finally:
+                emit_audit(fn.__name__, outcome, started, supplied_arg_names(fn, args, kwargs))
+
+        async def _guarded_call(args: tuple, kwargs: dict) -> Any:
+            # --- Read-only policy (ADR 0001 §4) -------------------------------
+            # Second layer behind startup pruning: even if a write tool were
+            # somehow still registered, it cannot run in read-only mode.
+            if is_read_only():
+                writes = [s for s in required_scopes if not s.endswith(".read")]
+                if writes:
+                    logger.warning(f"Tool '{fn.__name__}' blocked: read-only mode forbids scope(s) {writes}")
+                    return _Denied(_read_only_error(error_return_type))
+
             # --- Pre-call scope check -----------------------------------------
             manager = _extract_manager(fn, args, kwargs)
             if manager is not None:
@@ -183,7 +228,7 @@ def require_scopes(*required_scopes: str, error_return_type: str = "dict"):
                             f"Tool '{fn.__name__}' blocked — missing scope(s): {missing}. "
                             f"Configured scopes: {sorted(configured)}"
                         )
-                        return build_scope_error(missing, error_return_type)
+                        return _Denied(build_scope_error(missing, error_return_type))
 
             # --- Execute tool body with exception guard -----------------------
             try:
@@ -194,7 +239,7 @@ def require_scopes(*required_scopes: str, error_return_type: str = "dict"):
                     f"Tool '{fn.__name__}' received HTTP {status} from Okta API — "
                     f"likely missing scope(s): {list(required_scopes)}"
                 )
-                return build_scope_error(list(required_scopes), error_return_type)
+                return _Denied(build_scope_error(list(required_scopes), error_return_type))
 
         return wrapper
     return decorator
@@ -270,3 +315,68 @@ def prune_tools_by_scope(server: Any, manager: Any) -> None:
         f"based on OKTA_SCOPES. "
         f"{len(disabled)} tool(s) disabled: {sorted(disabled) if disabled else 'none'}."
     )
+
+
+# ---------------------------------------------------------------------------
+# Read-only allowlist enforcement (ADR 0001 §4)
+# ---------------------------------------------------------------------------
+
+#: Tools that need no Okta scope and may always remain registered.
+ALWAYS_ALLOWED_TOOLS = frozenset({"get_scope_status"})
+
+#: Tools that only need a ``.read`` Okta scope but have a side effect on the
+#: host (e.g. writing files). They are never allowed in read-only mode.
+LOCAL_SIDE_EFFECT_TOOLS = frozenset({"export_users_csv"})
+
+
+class ReadOnlyViolation(RuntimeError):
+    """A non-read tool is still exposed after read-only enforcement. Startup must abort."""
+
+
+def read_only_allowlist() -> frozenset[str]:
+    """Names of every tool permitted in read-only mode.
+
+    An **allowlist**, not a denylist: a tool missing from
+    ``TOOL_SCOPE_REGISTRY`` (e.g. a new tool someone forgot to register) is
+    removed rather than exposed.
+    """
+    import sys
+
+    from okta_mcp_server.utils.scope_registry import TOOL_SCOPE_REGISTRY  # lazy import
+
+    # scope_stubs registers tools as an import side effect, so never import it
+    # here: if it hasn't been imported, no stubs exist and none need allowing.
+    stubs_module = sys.modules.get("okta_mcp_server.utils.scope_stubs")
+    stub_registry: dict[str, str] = getattr(stubs_module, "SCOPE_STUB_REGISTRY", {})
+
+    read_tools = {name for name, scope in TOOL_SCOPE_REGISTRY.items() if scope.endswith(".read")}
+    read_stubs = {name for name, scope in stub_registry.items() if scope.endswith(".read")}
+    return frozenset((read_tools | read_stubs | ALWAYS_ALLOWED_TOOLS) - LOCAL_SIDE_EFFECT_TOOLS)
+
+
+def enforce_read_only(server: Any) -> list[str]:
+    """Remove every registered tool that is not on the read-only allowlist.
+
+    Returns the removed tool names. Uses the same private ``_tool_manager``
+    API as :func:`prune_tools_by_scope`; :func:`verify_read_only` then checks
+    the *public* ``list_tools()`` result so a future FastMCP change cannot
+    make this silently fail open.
+    """
+    allowed = read_only_allowlist()
+    removed: list[str] = []
+    for tool in list(server._tool_manager.list_tools()):
+        if tool.name not in allowed:
+            server._tool_manager.remove_tool(tool.name)
+            removed.append(tool.name)
+    logger.info(f"[read-only] Removed {len(removed)} non-read tool(s): {sorted(removed)}")
+    return removed
+
+
+async def verify_read_only(server: Any) -> None:
+    """Raise :class:`ReadOnlyViolation` if the public tool list contains a non-allowlisted tool."""
+    allowed = read_only_allowlist()
+    exposed = {tool.name for tool in await server.list_tools()}
+    leaked = sorted(exposed - allowed)
+    if leaked:
+        raise ReadOnlyViolation(f"Read-only enforcement failed; still exposed: {leaked}")
+    logger.info(f"[read-only] Verified: {len(exposed)} tool(s) exposed, all read-only")

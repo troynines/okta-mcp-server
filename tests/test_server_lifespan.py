@@ -5,107 +5,61 @@
 # Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and limitations under the License.
 
-"""Tests for the okta_authorisation_flow lifespan handler."""
+"""The lifespan and entry point refuse every transport except remote (SPEC §1, ADR 0002).
+
+Fork note: the upstream tests here covered the stdio lifespan (keyring cache,
+device-flow re-auth, pruning). That path is disabled, so they are replaced by
+tests proving it cannot be reached.
+"""
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
-from okta_mcp_server.server import OktaAppContext, okta_authorisation_flow
+import okta_mcp_server.server as server
+from okta_mcp_server.server import OktaAppContext, TransportDisabledError, okta_authorisation_flow
+from okta_mcp_server.utils.runtime_config import load_runtime_config
+from tests.remote.helpers import remote_env
 
 
-@pytest.fixture(autouse=True)
-def _okta_env(monkeypatch):
-    monkeypatch.setenv("OKTA_ORG_URL", "https://test.okta.com")
-    monkeypatch.setenv("OKTA_CLIENT_ID", "test-client-id")
-    monkeypatch.delenv("OKTA_PRIVATE_KEY", raising=False)
-    monkeypatch.delenv("OKTA_KEY_ID", raising=False)
-
-
-def _make_manager_mock(*, cached_valid: bool = True, auth_succeeds: bool = True) -> MagicMock:
-    manager = MagicMock()
-    manager.is_cached_token_valid = MagicMock(return_value=cached_valid)
-    manager.is_valid_token = AsyncMock(return_value=auth_succeeds)
-    manager.authenticate = AsyncMock()
-    manager.clear_tokens = MagicMock()
-    return manager
-
-
-class TestOktaAuthorisationFlow:
+class TestLifespan:
     @pytest.mark.asyncio
-    @patch("okta_mcp_server.server.OktaAuthManager")
-    async def test_skips_authenticate_when_cache_is_valid(self, mock_cls):
-        manager = _make_manager_mock(cached_valid=True)
-        mock_cls.return_value = manager
+    async def test_yields_prebuilt_remote_context(self, monkeypatch):
+        context = OktaAppContext(okta_auth_manager=MagicMock())
+        monkeypatch.setattr(server, "_APP_CONTEXT", context)
         async with okta_authorisation_flow(MagicMock()) as ctx:
-            assert isinstance(ctx, OktaAppContext)
-            assert ctx.okta_auth_manager is manager
-        manager.is_cached_token_valid.assert_called_once()
-        manager.is_valid_token.assert_not_called()
-        manager.authenticate.assert_not_called()
+            assert ctx is context
 
     @pytest.mark.asyncio
-    @patch("okta_mcp_server.server.OktaAuthManager")
-    async def test_yields_context_after_successful_reauth(self, mock_cls):
-        manager = _make_manager_mock(cached_valid=False, auth_succeeds=True)
-        mock_cls.return_value = manager
-        async with okta_authorisation_flow(MagicMock()) as ctx:
-            assert ctx.okta_auth_manager is manager
-        manager.is_cached_token_valid.assert_called_once()
-        manager.is_valid_token.assert_awaited_once()
-
-    @pytest.mark.asyncio
-    @patch("okta_mcp_server.server.OktaAuthManager")
-    async def test_does_not_clear_tokens_on_teardown(self, mock_cls):
-        manager = _make_manager_mock(cached_valid=True)
-        mock_cls.return_value = manager
-        async with okta_authorisation_flow(MagicMock()):
-            pass
-        manager.clear_tokens.assert_not_called()
-
-    @pytest.mark.asyncio
-    @patch("okta_mcp_server.server.OktaAuthManager")
-    async def test_exits_with_code_1_when_auth_fails(self, mock_cls):
-        manager = _make_manager_mock(cached_valid=False, auth_succeeds=False)
-        mock_cls.return_value = manager
-        with pytest.raises(SystemExit) as exc_info:
-            async with okta_authorisation_flow(MagicMock()):
-                pytest.fail("Lifespan must not yield when no token is available")
-        assert exc_info.value.code == 1
-        manager.is_cached_token_valid.assert_called_once()
-
-    @pytest.mark.asyncio
-    @patch("okta_mcp_server.server.prune_tools_by_scope")
-    @patch("okta_mcp_server.server.OktaAuthManager")
-    async def test_prunes_tools_by_scope_on_cache_hit(self, mock_cls, mock_prune):
-        manager = _make_manager_mock(cached_valid=True)
-        mock_cls.return_value = manager
-        server = MagicMock()
-        async with okta_authorisation_flow(server):
-            pass
-        mock_prune.assert_called_once_with(server, manager)
-
-    @pytest.mark.asyncio
-    @patch("okta_mcp_server.server.prune_tools_by_scope")
-    @patch("okta_mcp_server.server.OktaAuthManager")
-    async def test_prunes_tools_by_scope_after_reauth(self, mock_cls, mock_prune):
-        manager = _make_manager_mock(cached_valid=False, auth_succeeds=True)
-        mock_cls.return_value = manager
-        server = MagicMock()
-        async with okta_authorisation_flow(server):
-            pass
-        mock_prune.assert_called_once_with(server, manager)
-
-    @pytest.mark.asyncio
-    @patch("okta_mcp_server.server.prune_tools_by_scope")
-    @patch("okta_mcp_server.server.OktaAuthManager")
-    async def test_does_not_prune_when_auth_fails(self, mock_cls, mock_prune):
-        manager = _make_manager_mock(cached_valid=False, auth_succeeds=False)
-        mock_cls.return_value = manager
-        with pytest.raises(SystemExit):
+    async def test_refuses_without_remote_context(self, monkeypatch):
+        """`mcp run server.py` (stdio, bypassing main) must not reach device flow or keyring."""
+        device_flow = MagicMock(side_effect=AssertionError("device flow must never start"))
+        monkeypatch.setattr("okta_mcp_server.utils.auth.auth_manager.OktaAuthManager", device_flow)
+        with pytest.raises(TransportDisabledError):
             async with okta_authorisation_flow(MagicMock()):
                 pass
-        mock_prune.assert_not_called()
-        manager.is_valid_token.assert_awaited_once()
+        device_flow.assert_not_called()
+
+
+class TestEntryPoint:
+    @pytest.mark.parametrize("env", [{}, {"OKTA_MCP_TRANSPORT": "stdio"}], ids=["unset", "stdio"])
+    def test_main_refuses_non_remote_transport(self, monkeypatch, env):
+        monkeypatch.setattr(server, "RUNTIME_CONFIG", load_runtime_config(env))
+        run = MagicMock()
+        monkeypatch.setattr(server.mcp, "run", run)
+        start_remote = MagicMock()
+        monkeypatch.setattr(server, "_start_remote", start_remote)
+        with pytest.raises(SystemExit) as exc:
+            server.main()
+        assert exc.value.code == 1
+        run.assert_not_called()
+        start_remote.assert_not_called()
+
+    def test_main_starts_remote_transport(self, monkeypatch):
+        monkeypatch.setattr(server, "RUNTIME_CONFIG", load_runtime_config(remote_env()))
+        start_remote = MagicMock()
+        monkeypatch.setattr(server, "_start_remote", start_remote)
+        server.main()
+        start_remote.assert_called_once()

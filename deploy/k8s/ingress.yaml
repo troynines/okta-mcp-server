@@ -1,0 +1,27 @@
+# Public entry point for Okta Agent Gateway. TLS terminates here; only the MCP
+# endpoint and its OAuth protected-resource metadata are exposed (not /healthz).
+#
+# Recommended (controller-specific, so not set here): restrict source IPs to
+# Okta's published egress ranges for your cell, and set request body/rate limits.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: okta-mcp-server
+  namespace: okta-mcp
+spec:
+  ingressClassName: REPLACE_INGRESS_CLASS
+  tls:
+    - hosts: [REPLACE_PUBLIC_HOST]
+      secretName: REPLACE_TLS_SECRET_NAME
+  rules:
+    - host: REPLACE_PUBLIC_HOST
+      http:
+        paths:
+          - path: /mcp
+            pathType: Exact
+            backend:
+              service: {name: okta-mcp-server, port: {name: http}}
+          - path: /.well-known/oauth-protected-resource
+            pathType: Prefix
+            backend:
+              service: {name: okta-mcp-server, port: {name: http}}

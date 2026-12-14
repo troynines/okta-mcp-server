@@ -1,0 +1,58 @@
+# Builds the production image and blocks on HIGH/CRITICAL findings.
+name: Container scan
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    # Weekly rescan: new CVEs land against unchanged images.
+    - cron: "17 6 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: container-scan-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  trivy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build image
+        run: docker build --pull -t okta-mcp-server:ci .
+
+      # SPEC §1.1 / §10.1 against the real image: it must run as UID 10001 and
+      # must refuse to start without the remote configuration (exit code 1).
+      - name: Check image runtime invariants
+        run: |
+          user="$(docker image inspect okta-mcp-server:ci --format '{{.Config.User}}')"
+          test "$user" = "10001:10001" || { echo "image runs as '$user', expected 10001:10001"; exit 1; }
+          set +e
+          docker run --rm okta-mcp-server:ci >/dev/null 2>&1
+          code=$?
+          set -e
+          test "$code" -eq 1 || { echo "unconfigured image exited $code, expected 1"; exit 1; }
+
+      # Fails the job (exit-code 1) on any fixable HIGH/CRITICAL vulnerability,
+      # or on any secret found in the image. ignore-unfixed skips CVEs with no
+      # released fix (nothing to upgrade to); track those separately.
+      - name: Scan image (vulnerabilities and secrets)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: okta-mcp-server:ci
+          scanners: vuln,secret
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          format: table
+          # Pin the scanner binary too, not just the action wrapper.
+          version: v0.77.0

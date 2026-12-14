@@ -16,7 +16,8 @@ tool name to the minimum OAuth 2.0 scope required to call it.  It is used by:
 Scope naming convention:
     ``okta.<resource>.read``    — GET operations (read-only).
     ``okta.<resource>.manage``  — POST / PUT / DELETE operations (write).
-    A token with ``*.manage`` implicitly covers ``*.read`` for the same resource.
+    Matching is exact-string: ``*.manage`` does NOT enable ``*.read`` tools on this
+    server (scope_guard compares names literally), so configure both if needed.
 
 Reference: https://developer.okta.com/docs/api/oauth2
 """
@@ -35,6 +36,9 @@ TOOL_SCOPE_REGISTRY: dict[str, str] = {
     "update_user":                          "okta.users.manage",
     "deactivate_user":                      "okta.users.manage",
     "delete_deactivated_user":              "okta.users.manage",
+    # Reads users but WRITES a local file at a caller-chosen path, so it is
+    # excluded from read-only mode (scope_guard.LOCAL_SIDE_EFFECT_TOOLS).
+    "export_users_csv":                     "okta.users.read",
     # ------------------------------------------------------------------
     # User Resources  (src/okta_mcp_server/tools/user_resources/user_resources.py)
     # ------------------------------------------------------------------

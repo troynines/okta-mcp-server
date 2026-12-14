@@ -15,6 +15,7 @@ from loguru import logger
 from mcp.server.fastmcp import Context
 
 from okta_mcp_server.server import mcp
+from okta_mcp_server.utils.runtime_config import max_fetch_pages
 
 # Mapping of signOnMode -> Okta SDK model class for proper serialization
 _SIGN_ON_MODE_MODEL_MAP: Dict[str, Any] = {
@@ -632,8 +633,11 @@ async def list_catalog_apps(
         seen_names = {a["name"] for a in apps if isinstance(a, dict) and a.get("name")}
         pages_fetched = 1
         pagination_info: Dict[str, Any] = {"stopped_early": False, "stop_reason": None}
+        # This loop does not use paginate_all_results, so it applies the
+        # deployment-wide fetch_all cap itself (SPEC §9.2, ADR 0003).
+        max_pages = min(_CATALOG_MAX_PAGES, max_fetch_pages())
 
-        while cursor and pages_fetched < _CATALOG_MAX_PAGES:
+        while cursor and pages_fetched < max_pages:
             await asyncio.sleep(_CATALOG_PAGE_DELAY_SECONDS)
             next_params = dict(query_params)
             next_params["after"] = cursor
@@ -665,10 +669,10 @@ async def list_catalog_apps(
 
             cursor = _catalog_next_cursor(page, exhausted_below)
 
-        if cursor and pages_fetched >= _CATALOG_MAX_PAGES:
+        if cursor and pages_fetched >= max_pages:
             pagination_info["stopped_early"] = True
-            pagination_info["stop_reason"] = f"Reached maximum page limit ({_CATALOG_MAX_PAGES})"
-            logger.warning(f"Stopped catalog pagination at {_CATALOG_MAX_PAGES} pages limit")
+            pagination_info["stop_reason"] = f"Reached maximum page limit ({max_pages})"
+            logger.warning(f"Stopped catalog pagination at {max_pages} pages limit")
 
         pagination_info["pages_fetched"] = pages_fetched
         pagination_info["total_items"] = len(all_apps)
